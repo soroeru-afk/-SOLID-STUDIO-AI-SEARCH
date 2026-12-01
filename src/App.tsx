@@ -40,7 +40,7 @@ async function gaiIdbGet(key: string): Promise<FileSystemDirectoryHandle | null>
   });
 }
 
-type Theme = 'DARK' | 'BLACK' | 'MID' | 'RED' | 'LIGHT' | 'PAPER';
+type Theme = 'DARK' | 'BLACK' | 'MID' | 'RED' | 'LIGHT' | 'PAPER' | 'MONO' | 'GRAY';
 type EngineType = 'BALANCED' | 'DEEP_RESEARCH' | 'QUICK';
 type OutputFormat = 'STANDARD' | 'RAW_JSON' | 'MINIMAL';
 type Provider = 'GEMINI' | 'GROQ';
@@ -120,7 +120,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(() => localStorage.getItem('solid_studio_active_tab') || 'SEARCH_BUFFER');
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('solid_studio_theme') as Theme;
-    if (saved === 'DARK' || saved === 'BLACK' || saved === 'MID' || saved === 'RED' || saved === 'LIGHT' || saved === 'PAPER') {
+    if (saved === 'DARK' || saved === 'BLACK' || saved === 'MID' || saved === 'RED' || saved === 'LIGHT' || saved === 'PAPER' || saved === 'MONO' || saved === 'GRAY') {
       return saved;
     }
     return 'DARK';
@@ -361,7 +361,9 @@ export default function App() {
         MID: '#1b1d25',
         RED: '#0d0404',
         LIGHT: '#e2e8f0',
-        PAPER: '#EBE4D5'
+        PAPER: '#EBE4D5',
+        MONO: '#fbfbfb',
+        GRAY: '#c7c7c7'
       };
       metaThemeColor.setAttribute('content', THEME_HEADER_BG[theme] || '#090b10');
     }
@@ -1194,14 +1196,19 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     >
       
       {/* HEADER */}
-      <header className="h-14 border-b border-[var(--border-color)] bg-[var(--bg-color-panel)] flex items-center justify-between pl-8 sm:pl-12 pr-6 sm:pr-8 shrink-0 transition-colors duration-300 relative z-20">
-        <div className="flex items-center gap-4 sm:gap-8 w-full">
-          <div className={`flex items-center gap-2 font-extrabold text-xs sm:text-sm tracking-[0.2em] shrink-0 ${theme === 'LIGHT' ? 'text-black' : theme === 'PAPER' ? 'text-[var(--text-color-highlight)]' : 'text-white'}`}>
-            <span className={theme === 'LIGHT' ? 'text-black/50' : theme === 'PAPER' ? 'text-[var(--accent-color)]' : 'text-white/50'}>{'>_'}</span> SOLID STUDIO AI SEARCH
+      <header className="h-14 border-b border-[var(--border-color)] bg-[var(--bg-color-panel)] flex items-center justify-between pl-2.5 sm:pl-3 pr-3 sm:pr-4 shrink-0 transition-colors duration-300 relative z-20">
+        <div className="flex items-center gap-3 sm:gap-5 flex-1 min-w-0">
+          <div className={`flex items-center gap-2.5 font-extrabold text-xs sm:text-sm tracking-[0.2em] shrink-0 ${theme === 'LIGHT' || theme === 'MONO' || theme === 'GRAY' ? 'text-black' : theme === 'PAPER' ? 'text-[var(--text-color-highlight)]' : 'text-white'}`}>
+            <img
+              src="./assets/aistudio/imageAI_cd257cfb.jpg"
+              alt="AI Emblem"
+              className={`w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 select-none pointer-events-none ${theme === 'LIGHT' || theme === 'PAPER' || theme === 'MONO' || theme === 'GRAY' ? 'brand-emblem-light' : 'brand-emblem-dark'}`}
+            />
+            <span>SOLID STUDIO AI SEARCH</span>
             <span className="text-[9px] font-mono tracking-normal px-1.5 py-0.5 rounded bg-[var(--border-color)] text-[var(--accent-color)] border border-[var(--border-color-highlight)] font-semibold">v5.4</span>
           </div>
           
-          <div className="flex items-center gap-2 ml-auto flex-1 max-w-4xl xl:max-w-5xl relative">
+          <div className="flex items-center gap-2 flex-1 min-w-0 relative">
             <div className="flex items-center bg-[var(--bg-color-card)] border border-[var(--border-color)] rounded-sm px-3 py-1.5 w-full min-w-0 text-[var(--text-color-dim)] focus-within:border-[var(--text-color-dim)] transition-colors relative z-30">
               <Zap size={12} className="mr-2 text-[var(--accent-color)] shrink-0" />
               <input 
@@ -1238,7 +1245,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
             </button>
             <input type="file" ref={imageInputRef} accept="image/*" className="hidden" onChange={handleImageUpload} />
 
-            <div className="hidden sm:flex border border-[var(--border-color)] bg-[var(--bg-color-card)] p-0.5 rounded-sm h-[30px] text-[10px] font-bold ml-2 shrink-0">
+            <div className="hidden sm:flex border border-[var(--border-color)] bg-[var(--bg-color-card)] p-0.5 rounded-sm h-[30px] text-[10px] font-bold ml-1 shrink-0">
               <button 
                 onClick={() => setLanguage('EN')}
                 className={`px-3 h-full rounded-sm flex items-center justify-center transition-colors ${language === 'EN' ? 'bg-[var(--active-btn-subtle-bg,var(--active-btn-bg))] text-[var(--active-text-color,var(--text-color-highlight))]' : 'text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)]'}`}
@@ -1255,15 +1262,15 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
 
             <button 
               onClick={toggleFullscreen}
-              className="hidden sm:flex items-center justify-center border border-[var(--border-color)] bg-[var(--bg-color-card)] hover:bg-[var(--border-color)] text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)] w-[30px] h-[30px] rounded-sm transition-colors ml-1 shrink-0"
-              title={language === 'EN' ? 'FULLSCREEN' : '全画面 (FULLSCREEN)'}
+              className="hidden sm:flex items-center justify-center border border-[var(--border-color)] bg-[var(--bg-color-card)] hover:bg-[var(--border-color)] text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)] w-[30px] h-[30px] rounded-sm transition-colors shrink-0"
+              title={language === 'EN' ? 'FULLSCREEN' : 'フルスクリーン (FULLSCREEN)'}
             >
               {isFullscreen ? <Shrink size={14} /> : <Scan size={14} />}
             </button>
           </div>
         </div>
 
-        <div className="hidden md:flex flex-col items-end gap-1 text-[var(--text-color-base)] font-bold shrink-0 ml-4 w-32">
+        <div className="hidden md:flex flex-col items-end gap-1 text-[var(--text-color-base)] font-bold shrink-0 ml-3 sm:ml-4 w-28 sm:w-32">
           <div className="flex items-center gap-2">
             <div className={`w-1.5 h-1.5 rounded-full ${isSearching ? 'bg-yellow-500 animate-pulse' : 'bg-[var(--accent-color)] animate-pulse'}`}></div>
             <span className={isSearching ? 'text-yellow-500' : 'text-[var(--accent-color)]'}>
@@ -1781,13 +1788,13 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
              </div>
 
              <div className="mb-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px]">{language === 'EN' ? '06 THEMES' : '06 テーマ (THEMES)'}</div>
-               <div className="grid grid-cols-2 gap-1.5">
-                 {(['DARK', 'BLACK', 'MID', 'RED', 'LIGHT', 'PAPER'] as Theme[]).map((t) => (
+               <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px]">{language === 'EN' ? '06 THEMES' : '06 テーマ (THEMES)'}</div>
+               <div className="grid grid-cols-4 gap-1">
+                 {(['DARK', 'BLACK', 'MID', 'RED', 'LIGHT', 'PAPER', 'MONO', 'GRAY'] as Theme[]).map((t) => (
                    <button 
                      key={t}
                      onClick={() => setTheme(t)}
-                     className={`py-1 px-1 text-center font-bold border transition-colors rounded-sm text-[11px] ${
+                     className={`py-1 px-0.5 text-center font-bold border transition-colors rounded-sm text-[10px] tracking-normal whitespace-nowrap cursor-pointer ${
                        theme === t 
                          ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm' 
                          : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'

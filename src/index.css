@@ -112,6 +112,44 @@
   --scrollbar-thumb-hover: #94826d;
 }
 
+[data-theme="MONO"] {
+  --bg-color-base: #f6f6f6;
+  --bg-color-panel: #fbfbfb;
+  --bg-color-card: #ffffff;
+  --border-color: #a3a3a3;
+  --border-color-highlight: #1a1a1a;
+  --text-color-base: #2e2e2e;
+  --text-color-highlight: #111111;
+  --text-color-dim: #5c5c5c;
+  --accent-color: #111111;
+  --accent-color-hover: #333333;
+  --accent-text-color: #ffffff;
+  --active-btn-bg: #1f1f1f;
+  --active-btn-subtle-bg: #2e2e2e;
+  --active-text-color: #ffffff;
+  --scrollbar-thumb: #c4c4c4;
+  --scrollbar-thumb-hover: #8c8c8c;
+}
+
+[data-theme="GRAY"] {
+  --bg-color-base: #d4d4d4;
+  --bg-color-panel: #c7c7c7;
+  --bg-color-card: #ffffff;
+  --border-color: #969696;
+  --border-color-highlight: #444444;
+  --text-color-base: #2a2a2a;
+  --text-color-highlight: #111111;
+  --text-color-dim: #4a4a4a;
+  --accent-color: #222222;
+  --accent-color-hover: #444444;
+  --accent-text-color: #ffffff;
+  --active-btn-bg: #444444;
+  --active-btn-subtle-bg: #444444;
+  --active-text-color: #ffffff;
+  --scrollbar-thumb: #9e9e9e;
+  --scrollbar-thumb-hover: #6e6e6e;
+}
+
 .paper-mode {
   --bg-color-card: #ffffff !important;
   --bg-color-panel: #EBE4D5 !important;
@@ -333,4 +371,73 @@ button, input, select, textarea {
 [data-theme="PAPER"] .industrial-slider::-moz-range-thumb:hover {
   filter: brightness(1.04);
   border-color: #8c8071;
+}
+
+/* MONO Theme Slider Track & Thumb */
+[data-theme="MONO"] .industrial-slider::-webkit-slider-runnable-track {
+  background: #d0d0d0;
+  border-top: 1px solid #b5b5b5;
+  border-bottom: 1px solid #ffffff;
+}
+
+[data-theme="MONO"] .industrial-slider::-webkit-slider-thumb {
+  background: linear-gradient(180deg, #333333 0%, #1f1f1f 50%, #111111 100%);
+  border: 1px solid #000000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+[data-theme="MONO"] .industrial-slider::-webkit-slider-thumb:hover {
+  filter: brightness(1.2);
+}
+
+[data-theme="MONO"] .industrial-slider::-moz-range-track {
+  background: #d0d0d0;
+  border-top: 1px solid #b5b5b5;
+  border-bottom: 1px solid #ffffff;
+}
+
+[data-theme="MONO"] .industrial-slider::-moz-range-thumb {
+  background: linear-gradient(180deg, #333333 0%, #1f1f1f 50%, #111111 100%);
+  border: 1px solid #000000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* GRAY Theme Slider Track & Thumb */
+[data-theme="GRAY"] .industrial-slider::-webkit-slider-runnable-track {
+  background: #a8a8a8;
+  border-top: 1px solid #8a8a8a;
+  border-bottom: 1px solid #dcdcdc;
+}
+
+[data-theme="GRAY"] .industrial-slider::-webkit-slider-thumb {
+  background: linear-gradient(180deg, #4f4f4f 0%, #333333 50%, #1f1f1f 100%);
+  border: 1px solid #1a1a1a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+[data-theme="GRAY"] .industrial-slider::-webkit-slider-thumb:hover {
+  filter: brightness(1.18);
+}
+
+[data-theme="GRAY"] .industrial-slider::-moz-range-track {
+  background: #a8a8a8;
+  border-top: 1px solid #8a8a8a;
+  border-bottom: 1px solid #dcdcdc;
+}
+
+[data-theme="GRAY"] .industrial-slider::-moz-range-thumb {
+  background: linear-gradient(180deg, #4f4f4f 0%, #333333 50%, #1f1f1f 100%);
+  border: 1px solid #1a1a1a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+/* Header Brand Emblem Blend Modes (seamless background knockout for monochrome JPG) */
+.brand-emblem-light {
+  filter: brightness(1.06) contrast(1.3);
+  mix-blend-mode: multiply;
+}
+
+.brand-emblem-dark {
+  filter: brightness(1.06) contrast(1.3) invert(1);
+  mix-blend-mode: screen;
 }
