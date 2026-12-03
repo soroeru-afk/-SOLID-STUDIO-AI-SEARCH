@@ -1,8 +1,18 @@
 import { GoogleGenAI } from '@google/genai';
-import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Square, Volume2, Scan } from 'lucide-react';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Square, Volume2, Scan, ExternalLink } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import {
+  LOCAL_EDGE_VOICES,
+  LocalEdgeTtsPlayer,
+  checkLocalEdgeTtsHealth,
+  formatEdgeTtsPitch,
+  formatEdgeTtsRate,
+  getLocalEdgeVoiceId,
+  isLocalEdgeVoiceURI,
+  splitTextIntoChunks,
+} from './localEdgeTts';
 
 // Initialize Gemini dynamically in handleExecute
 
@@ -66,21 +76,88 @@ export interface VoiceProfile {
 }
 export type VoiceProfiles = Record<string, VoiceProfile>;
 
+const LOCAL_EDGE_NANAMI_URI = 'local-edge:ja-JP-NanamiNeural';
+const LOCAL_EDGE_KEITA_URI = 'local-edge:ja-JP-KeitaNeural';
+const TTS_PROFILES_VERSION_KEY = 'solid_studio_tts_profiles_version';
+const TTS_PROFILES_VERSION = '3';
+
 export function getDefaultProfileForVoice(nameOrUri: string): VoiceProfile {
   const lower = (nameOrUri || '').toLowerCase();
+  if (lower.includes('nanami') || lower.includes('七海')) {
+    return { rate: 1.25, pitch: 1.2, volume: 0.6 };
+  }
+  if (lower.includes('keita') || lower.includes('啓太')) {
+    return { rate: 1.15, pitch: 0.5, volume: 1.0 };
+  }
   if (lower.includes('ichiro') || lower.includes('一郎')) {
-    return { rate: 2.0, pitch: 1.0, volume: 1.0 };
+    return { rate: 2.0, pitch: 1.3, volume: 1.0 };
   }
-  if (lower.includes('haruka') || lower.includes('はるか')) {
-    return { rate: 1.6, pitch: 1.0, volume: 1.0 };
-  }
-  if (lower.includes('ayumi') || lower.includes('あゆみ')) {
-    return { rate: 2.0, pitch: 1.2, volume: 1.0 };
-  }
-  if (lower.includes('sayaka') || lower.includes('さやか')) {
-    return { rate: 2.0, pitch: 1.2, volume: 1.0 };
+  if (lower.includes('haruka') || lower.includes('はるか') || lower.includes('遥')) {
+    return { rate: 1.6, pitch: 1.4, volume: 1.0 };
   }
   return { rate: 1.0, pitch: 1.0, volume: 1.0 };
+}
+
+function getVoiceShortLabel(nameOrUri: string, isEn: boolean): string {
+  const lower = (nameOrUri || '').toLowerCase();
+  if (nameOrUri === LOCAL_EDGE_NANAMI_URI) {
+    return isEn ? 'Local Nanami' : 'ローカル七海';
+  }
+  if (nameOrUri === LOCAL_EDGE_KEITA_URI) {
+    return isEn ? 'Local Keita' : 'ローカル啓太';
+  }
+  if (lower.includes('ichiro') || lower.includes('一郎')) {
+    return isEn ? 'Ichiro' : '一郎';
+  }
+  if (lower.includes('haruka') || lower.includes('はるか') || lower.includes('遥')) {
+    return isEn ? 'Haruka' : '遥';
+  }
+  if (lower.includes('nanami') || lower.includes('七海')) {
+    return isEn ? 'Nanami (Edge)' : '七海 (Edge)';
+  }
+  if (lower.includes('keita') || lower.includes('啓太')) {
+    return isEn ? 'Keita (Edge)' : '啓太 (Edge)';
+  }
+  return isEn ? 'Selected Voice' : '選択中ボイス';
+}
+
+function isAllowedBrowserVoice(v: SpeechSynthesisVoice): boolean {
+  const lower = `${v.name} ${v.voiceURI}`.toLowerCase();
+  const excluded = ['ayumi', 'あゆみ', 'sayaka', 'さやか'];
+  if (excluded.some(k => lower.includes(k))) return false;
+  const allowed = ['ichiro', '一郎', 'haruka', 'はるか', '遥', 'nanami', '七海', 'keita', '啓太'];
+  return allowed.some(k => lower.includes(k));
+}
+
+function getBrowserVoiceSortOrder(v: SpeechSynthesisVoice): number {
+  const lower = `${v.name} ${v.voiceURI}`.toLowerCase();
+  if (lower.includes('ichiro') || lower.includes('一郎')) return 0;
+  if (lower.includes('haruka') || lower.includes('はるか') || lower.includes('遥')) return 1;
+  if (lower.includes('nanami') || lower.includes('七海')) return 2;
+  if (lower.includes('keita') || lower.includes('啓太')) return 3;
+  return 99;
+}
+
+function buildDefaultVoiceProfilesMap(browserVoices: SpeechSynthesisVoice[] = []): VoiceProfiles {
+  const map: VoiceProfiles = {
+    [LOCAL_EDGE_NANAMI_URI]: { rate: 1.25, pitch: 1.2, volume: 0.6 },
+    [LOCAL_EDGE_KEITA_URI]: { rate: 1.15, pitch: 0.5, volume: 1.0 },
+    ichiro: { rate: 2.0, pitch: 1.3, volume: 1.0 },
+    haruka: { rate: 1.6, pitch: 1.4, volume: 1.0 },
+    nanami: { rate: 1.25, pitch: 1.2, volume: 0.6 },
+    keita: { rate: 1.15, pitch: 0.5, volume: 1.0 },
+  };
+  browserVoices.forEach(v => {
+    const def = getDefaultProfileForVoice(v.name || v.voiceURI);
+    map[v.voiceURI] = def;
+    map[v.name] = def;
+  });
+  return map;
+}
+
+function formatRateLabel(rate: number): string {
+  const rounded = Math.round(rate * 100) / 100;
+  return Number.isInteger(rounded * 10) ? rounded.toFixed(1) : rounded.toFixed(2);
 }
 
 export type FontFamilyKey = 'MEIRYO' | 'MS_GOTHIC' | 'SYSTEM_UI' | 'YU_GOTHIC_UI' | 'CONSOLAS' | 'JETBRAINS_MONO' | 'MS_MINCHO';
@@ -269,62 +346,79 @@ export default function App() {
 
   // TTS State & Voice Profiles
   const [voiceProfiles, setVoiceProfiles] = useState<VoiceProfiles>(() => {
+    const defaults = buildDefaultVoiceProfilesMap();
     try {
       const saved = localStorage.getItem('solid_studio_tts_voice_profiles');
+      const savedVer = localStorage.getItem(TTS_PROFILES_VERSION_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Object.keys(parsed).length > 0) return parsed;
+        const parsed = JSON.parse(saved) as VoiceProfiles;
+        if (savedVer === TTS_PROFILES_VERSION && Object.keys(parsed).length > 0) {
+          return { ...defaults, ...parsed };
+        }
+        // Migrate from v1: remove ayumi/sayaka, ensure local-edge & updated Ichiro/Haruka/Nanami/Keita presets
+        const migrated: VoiceProfiles = { ...defaults };
+        for (const [key, val] of Object.entries(parsed)) {
+          const lower = key.toLowerCase();
+          if (lower.includes('ayumi') || lower.includes('あゆみ') || lower.includes('sayaka') || lower.includes('さやか')) {
+            continue;
+          }
+          if ((lower.includes('ichiro') || lower.includes('一郎')) && val.rate === 2.0 && val.pitch === 1.0 && val.volume === 1.0) {
+            migrated[key] = { rate: 2.0, pitch: 1.3, volume: 1.0 };
+          } else if ((lower.includes('haruka') || lower.includes('はるか') || lower.includes('遥')) && val.rate === 1.6 && val.pitch === 1.0 && val.volume === 1.0) {
+            migrated[key] = { rate: 1.6, pitch: 1.4, volume: 1.0 };
+          } else if ((lower.includes('nanami') || lower.includes('七海')) && val.rate === 1.25 && val.pitch === 1.2 && val.volume === 0.8) {
+            migrated[key] = { rate: 1.25, pitch: 1.2, volume: 0.6 };
+          } else {
+            migrated[key] = val;
+          }
+        }
+        localStorage.setItem(TTS_PROFILES_VERSION_KEY, TTS_PROFILES_VERSION);
+        return migrated;
       }
     } catch (e) {
       console.error('Failed to parse voice profiles', e);
     }
-    // Default initial settings for the 4 voices (Ichiro 2.0x/1.0, Haruka 1.6x/1.0, Ayumi 2.0x/1.2, Sayaka 2.0x/1.2)
-    return {
-      ichiro: { rate: 2.0, pitch: 1.0, volume: 1.0 },
-      haruka: { rate: 1.6, pitch: 1.0, volume: 1.0 },
-      ayumi: { rate: 2.0, pitch: 1.2, volume: 1.0 },
-      sayaka: { rate: 2.0, pitch: 1.2, volume: 1.0 },
-    };
+    localStorage.setItem(TTS_PROFILES_VERSION_KEY, TTS_PROFILES_VERSION);
+    return defaults;
   });
 
   const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [ttsVoiceURI, setTtsVoiceURI] = useState(() => localStorage.getItem('tts_voice_uri') || '');
-  const [ttsRate, setTtsRate] = useState(() => {
-    const savedURI = localStorage.getItem('tts_voice_uri') || '';
-    if (savedURI) {
-      try {
-        const profiles = JSON.parse(localStorage.getItem('solid_studio_tts_voice_profiles') || '{}');
-        if (profiles[savedURI]?.rate !== undefined) return profiles[savedURI].rate;
-      } catch {}
-      return getDefaultProfileForVoice(savedURI).rate;
+  const [ttsVoiceURI, setTtsVoiceURI] = useState(() => {
+    const saved = localStorage.getItem('tts_voice_uri') || '';
+    const lower = saved.toLowerCase();
+    if (!saved || lower.includes('ayumi') || lower.includes('あゆみ') || lower.includes('sayaka') || lower.includes('さやか')) {
+      return LOCAL_EDGE_NANAMI_URI;
     }
-    return 2.0;
+    return saved;
   });
-  const [ttsPitch, setTtsPitch] = useState(() => {
+
+  const getInitialTtsValue = (field: keyof VoiceProfile): number => {
     const savedURI = localStorage.getItem('tts_voice_uri') || '';
-    if (savedURI) {
-      try {
-        const profiles = JSON.parse(localStorage.getItem('solid_studio_tts_voice_profiles') || '{}');
-        if (profiles[savedURI]?.pitch !== undefined) return profiles[savedURI].pitch;
-      } catch {}
-      return getDefaultProfileForVoice(savedURI).pitch;
-    }
-    return 1.2;
-  });
-  const [ttsVolume, setTtsVolume] = useState(() => {
-    const savedURI = localStorage.getItem('tts_voice_uri') || '';
-    if (savedURI) {
-      try {
-        const profiles = JSON.parse(localStorage.getItem('solid_studio_tts_voice_profiles') || '{}');
-        if (profiles[savedURI]?.volume !== undefined) return profiles[savedURI].volume;
-      } catch {}
-      return getDefaultProfileForVoice(savedURI).volume;
-    }
-    return 1.0;
-  });
+    const lower = savedURI.toLowerCase();
+    const effectiveURI = (!savedURI || lower.includes('ayumi') || lower.includes('あゆみ') || lower.includes('sayaka') || lower.includes('さやか'))
+      ? LOCAL_EDGE_NANAMI_URI
+      : savedURI;
+    return voiceProfiles[effectiveURI]?.[field] ?? getDefaultProfileForVoice(effectiveURI)[field];
+  };
+
+  const [ttsRate, setTtsRate] = useState(() => getInitialTtsValue('rate'));
+  const [ttsPitch, setTtsPitch] = useState(() => getInitialTtsValue('pitch'));
+  const [ttsVolume, setTtsVolume] = useState(() => getInitialTtsValue('volume'));
   const [ttsIsPlaying, setTtsIsPlaying] = useState(false);
-  const [resetStatus, setResetStatus] = useState(false);
+  const [resetStatus, setResetStatus] = useState<'single' | 'all' | null>(null);
+  const [localEdgeHealth, setLocalEdgeHealth] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [localEdgeError, setLocalEdgeError] = useState<string | null>(null);
+
+  const localEdgePlayerRef = useRef<LocalEdgeTtsPlayer | null>(null);
+  if (!localEdgePlayerRef.current) {
+    localEdgePlayerRef.current = new LocalEdgeTtsPlayer();
+  }
   const ttsUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const ttsChunksRef = useRef<string[]>([]);
+  const ttsChunkIdxRef = useRef<number>(0);
+  const ttsIsPlayingRef = useRef<boolean>(false);
+  const ttsSessionRef = useRef<number>(0);
 
   // Search/Edit State
   const [prompt, setPrompt] = useState('');
@@ -369,35 +463,59 @@ export default function App() {
     }
   }, [theme]);
 
-  // Load TTS voices (Filtered to: Ayumi, Haruka, Ichiro, Sayaka only)
+  // Load browser TTS voices (Filtered to: Ichiro, Haruka, Nanami, Keita only; Ayumi/Sayaka excluded)
   useEffect(() => {
     const loadVoices = () => {
       const allVoices = window.speechSynthesis.getVoices();
-      if (allVoices.length > 0) {
-        // 「あゆみ」「はるか」「一郎」「さやか」のみに厳格に限定
-        const allowedKeywords = ['あゆみ', 'ayumi', 'はるか', 'haruka', '一郎', 'ichiro', 'さやか', 'sayaka'];
-        const matchedVoices = allVoices.filter(v => 
-          allowedKeywords.some(keyword => v.name.toLowerCase().includes(keyword.toLowerCase()))
-        );
+      const matchedVoices = allVoices
+        .filter(isAllowedBrowserVoice)
+        .sort((a, b) => getBrowserVoiceSortOrder(a) - getBrowserVoiceSortOrder(b));
 
-        // 該当音声があればその4種類のみをセット、万が一端末にない場合は日本語音声をフォールバック
-        const voices = matchedVoices.length > 0 
-          ? matchedVoices 
-          : allVoices.filter(v => v.lang.startsWith('ja'));
-        
-        setTtsVoices(voices);
+      ttsVoicesRef.current = matchedVoices;
+      setTtsVoices(matchedVoices);
 
-        // 選択中の音声が許可リストにない場合は先頭の有効な音声（あゆみ等）にリセット
-        setTtsVoiceURI(prev => {
-          if (prev && voices.some(v => v.voiceURI === prev)) return prev;
-          return voices[0]?.voiceURI || '';
-        });
-      }
+      setTtsVoiceURI(prev => {
+        if (isLocalEdgeVoiceURI(prev)) return prev;
+        if (prev && matchedVoices.some(v => v.voiceURI === prev)) return prev;
+        return LOCAL_EDGE_NANAMI_URI;
+      });
     };
     loadVoices();
     window.speechSynthesis.onvoiceschanged = loadVoices;
-    return () => { window.speechSynthesis.cancel(); };
+    return () => {
+      ttsSessionRef.current += 1;
+      localEdgePlayerRef.current?.stop();
+      window.speechSynthesis.cancel();
+    };
   }, []);
+
+  const handleRecheckLocalEdge = useCallback(async () => {
+    setLocalEdgeHealth('checking');
+    setLocalEdgeError(null);
+    const ok = await checkLocalEdgeTtsHealth();
+    setLocalEdgeHealth(ok ? 'online' : 'offline');
+  }, []);
+
+  useEffect(() => {
+    void handleRecheckLocalEdge();
+  }, [handleRecheckLocalEdge]);
+
+  // Unified voice list: Local Edge-TTS Nanami & Keita at the top, followed by browser voices
+  const unifiedVoiceOptions = useMemo(() => {
+    const localOpts = LOCAL_EDGE_VOICES.map(v => ({
+      voiceURI: v.voiceURI,
+      label: language === 'EN'
+        ? (v.voiceId.includes('Nanami') ? 'Local Nanami (ja-JP-NanamiNeural)' : 'Local Keita (ja-JP-KeitaNeural)')
+        : v.name,
+      isLocalEdge: true,
+    }));
+    const browserOpts = ttsVoices.map(v => ({
+      voiceURI: v.voiceURI,
+      label: `${v.name} (${v.lang})`,
+      isLocalEdge: false,
+    }));
+    return [...localOpts, ...browserOpts];
+  }, [ttsVoices, language]);
 
   // Window position & size memory with safe centering
   useEffect(() => {
@@ -471,125 +589,241 @@ export default function App() {
     };
   }, []);
 
+  const ttsStop = useCallback(() => {
+    ttsSessionRef.current += 1;
+    localEdgePlayerRef.current?.stop();
+    window.speechSynthesis.cancel();
+    ttsIsPlayingRef.current = false;
+    setTtsIsPlaying(false);
+  }, []);
+
   // Stop TTS when output changes
   useEffect(() => {
-    window.speechSynthesis.cancel();
-    setTtsIsPlaying(false);
-  }, [output]);
+    ttsStop();
+    ttsChunksRef.current = [];
+    ttsChunkIdxRef.current = 0;
+  }, [output, ttsStop]);
 
-  const ttsSpeak = useCallback((text: string) => {
-    if (!text) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voice = ttsVoices.find(v => v.voiceURI === ttsVoiceURI);
-    if (voice) utterance.voice = voice;
-    utterance.rate = ttsRate;
-    utterance.pitch = ttsPitch;
-    utterance.volume = ttsVolume;
-    utterance.onstart = () => setTtsIsPlaying(true);
-    utterance.onend = () => setTtsIsPlaying(false);
-    utterance.onerror = () => setTtsIsPlaying(false);
-    ttsUtteranceRef.current = utterance;
-    window.speechSynthesis.speak(utterance);
-  }, [ttsVoices, ttsVoiceURI, ttsRate, ttsPitch, ttsVolume]);
+  const startChunkPlayback = useCallback((
+    chunks: string[],
+    startIndex: number,
+    voiceURI: string,
+    profile: VoiceProfile
+  ) => {
+    if (!chunks.length || startIndex >= chunks.length) {
+      ttsStop();
+      return;
+    }
 
-  const ttsStop = useCallback(() => {
+    const sessionId = ++ttsSessionRef.current;
+    localEdgePlayerRef.current?.stop();
     window.speechSynthesis.cancel();
-    setTtsIsPlaying(false);
+
+    ttsChunksRef.current = chunks;
+    ttsChunkIdxRef.current = startIndex;
+    ttsIsPlayingRef.current = true;
+    setTtsIsPlaying(true);
+    setLocalEdgeError(null);
+
+    if (isLocalEdgeVoiceURI(voiceURI)) {
+      const voiceId = getLocalEdgeVoiceId(voiceURI);
+      void localEdgePlayerRef.current?.playChunks({
+        chunks,
+        startIndex,
+        voiceId,
+        rate: profile.rate,
+        pitch: profile.pitch,
+        volume: profile.volume,
+        onChunkStart: (idx) => {
+          if (sessionId === ttsSessionRef.current) {
+            ttsChunkIdxRef.current = idx;
+          }
+        },
+        onComplete: () => {
+          if (sessionId === ttsSessionRef.current) {
+            ttsIsPlayingRef.current = false;
+            setTtsIsPlaying(false);
+          }
+        },
+        onError: (err) => {
+          console.error('[LocalEdgeTTS]', err);
+          if (sessionId === ttsSessionRef.current) {
+            ttsIsPlayingRef.current = false;
+            setTtsIsPlaying(false);
+            setLocalEdgeError(
+              language === 'EN'
+                ? `Edge-TTS error: ${err.message}`
+                : `Edge-TTS エラー: ${err.message}`
+            );
+            void checkLocalEdgeTtsHealth().then((ok) => {
+              setLocalEdgeHealth(ok ? 'online' : 'offline');
+            });
+          }
+        },
+      });
+      return;
+    }
+
+    // Browser Web Speech API chunked playback (enables relay & avoids Chrome long-utterance cutoff)
+    const playBrowserChunk = (idx: number) => {
+      if (sessionId !== ttsSessionRef.current) return;
+      if (idx >= chunks.length) {
+        ttsIsPlayingRef.current = false;
+        setTtsIsPlaying(false);
+        return;
+      }
+
+      ttsChunkIdxRef.current = idx;
+      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
+      const availableVoices = ttsVoicesRef.current.length > 0
+        ? ttsVoicesRef.current
+        : window.speechSynthesis.getVoices();
+      const voice = availableVoices.find(v => v.voiceURI === voiceURI);
+      if (voice) utterance.voice = voice;
+      utterance.rate = profile.rate;
+      utterance.pitch = profile.pitch;
+      utterance.volume = profile.volume;
+
+      utterance.onend = () => {
+        if (sessionId !== ttsSessionRef.current) return;
+        playBrowserChunk(idx + 1);
+      };
+      utterance.onerror = () => {
+        if (sessionId !== ttsSessionRef.current) return;
+        ttsIsPlayingRef.current = false;
+        setTtsIsPlaying(false);
+      };
+
+      ttsUtteranceRef.current = utterance;
+      window.speechSynthesis.speak(utterance);
+    };
+
+    playBrowserChunk(startIndex);
+  }, [ttsStop, language]);
+
+  const stripMarkdownForTts = useCallback((raw: string) => {
+    return raw
+      .replace(/^\s*\|?[\s:-]+\|[\s|:-]*$/gm, '')
+      .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+      .replace(/#{1,6}\s+/g, '')
+      .replace(/[\*_`~<>[\]]/g, '')
+      .replace(/\|/g, ' ')
+      .replace(/&/g, ' ');
   }, []);
 
   const ttsPlayFromTop = useCallback(() => {
     if (!output) return;
-    // Strip markdown symbols for cleaner reading
-    const plain = output
-      .replace(/#{1,6}\s+/g, '')
-      .replace(/[\*_`~>\[\]]/g, '')
-      .replace(/\|/g, ' ');
-    ttsSpeak(plain);
-  }, [output, ttsSpeak]);
+    const plain = stripMarkdownForTts(output);
+    const chunks = splitTextIntoChunks(plain);
+    startChunkPlayback(chunks, 0, ttsVoiceURI, {
+      rate: ttsRate,
+      pitch: ttsPitch,
+      volume: ttsVolume,
+    });
+  }, [output, stripMarkdownForTts, startChunkPlayback, ttsVoiceURI, ttsRate, ttsPitch, ttsVolume]);
 
   const ttsPlayFromParagraph = useCallback((paragraphText: string) => {
     if (!output || !paragraphText) return;
-    // Find the position of clicked paragraph in full text, read from there
-    const plain = output
-      .replace(/#{1,6}\s+/g, '')
-      .replace(/[\*_`~>\[\]]/g, '')
-      .replace(/\|/g, ' ');
-    const idx = plain.indexOf(paragraphText.substring(0, 30));
+    const plain = stripMarkdownForTts(output);
+    const snippet = paragraphText.trim().substring(0, 30);
+    let idx = plain.indexOf(snippet);
+    if (idx === -1 && snippet.length > 12) {
+      idx = plain.indexOf(snippet.substring(0, 12));
+    }
     const fromHere = idx > -1 ? plain.substring(idx) : plain;
-    ttsSpeak(fromHere);
-  }, [output, ttsSpeak]);
+    const chunks = splitTextIntoChunks(fromHere);
+    startChunkPlayback(chunks, 0, ttsVoiceURI, {
+      rate: ttsRate,
+      pitch: ttsPitch,
+      volume: ttsVolume,
+    });
+  }, [output, stripMarkdownForTts, startChunkPlayback, ttsVoiceURI, ttsRate, ttsPitch, ttsVolume]);
+
+  const resolveProfileForVoice = useCallback((uri: string, profiles: VoiceProfiles, voices: SpeechSynthesisVoice[]): VoiceProfile => {
+    const voiceObj = voices.find(v => v.voiceURI === uri);
+    const saved = profiles[uri] || (voiceObj?.name ? profiles[voiceObj.name] : undefined);
+    const def = getDefaultProfileForVoice(voiceObj?.name || uri);
+    if (saved) {
+      return {
+        rate: saved.rate ?? def.rate,
+        pitch: saved.pitch ?? def.pitch,
+        volume: saved.volume ?? def.volume,
+      };
+    }
+    return def;
+  }, []);
 
   // Load voice-specific profile whenever ttsVoiceURI changes
   useEffect(() => {
     if (!ttsVoiceURI) return;
-    const voiceObj = ttsVoices.find(v => v.voiceURI === ttsVoiceURI);
-    const profile = voiceProfiles[ttsVoiceURI] || (voiceObj?.name ? voiceProfiles[voiceObj.name] : null);
-    if (profile) {
-      if (profile.rate !== undefined) setTtsRate(profile.rate);
-      if (profile.pitch !== undefined) setTtsPitch(profile.pitch);
-      if (profile.volume !== undefined) setTtsVolume(profile.volume);
-    } else {
-      const def = getDefaultProfileForVoice(voiceObj?.name || ttsVoiceURI);
-      setTtsRate(def.rate);
-      setTtsPitch(def.pitch);
-      setTtsVolume(def.volume);
-    }
-  }, [ttsVoiceURI, ttsVoices]);
+    const profile = resolveProfileForVoice(ttsVoiceURI, voiceProfiles, ttsVoices);
+    setTtsRate(profile.rate);
+    setTtsPitch(profile.pitch);
+    setTtsVolume(profile.volume);
+  }, [ttsVoiceURI, ttsVoices]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Persist voice profiles to localStorage
   useEffect(() => {
     localStorage.setItem('solid_studio_tts_voice_profiles', JSON.stringify(voiceProfiles));
+    localStorage.setItem(TTS_PROFILES_VERSION_KEY, TTS_PROFILES_VERSION);
   }, [voiceProfiles]);
 
+  // Switch voice (with seamless relay playback if currently speaking!)
   const handleVoiceChange = useCallback((newURI: string) => {
     setTtsVoiceURI(newURI);
-    if (ttsIsPlaying) {
-      window.speechSynthesis.cancel();
-      setTtsIsPlaying(false);
-    }
-    const voiceObj = ttsVoices.find(v => v.voiceURI === newURI);
-    const profile = voiceProfiles[newURI] || (voiceObj?.name ? voiceProfiles[voiceObj.name] : null);
-    if (profile) {
-      setTtsRate(profile.rate ?? 1.0);
-      setTtsPitch(profile.pitch ?? 1.0);
-      setTtsVolume(profile.volume ?? 1.0);
-    } else {
-      const def = getDefaultProfileForVoice(voiceObj?.name || newURI);
-      setTtsRate(def.rate);
-      setTtsPitch(def.pitch);
-      setTtsVolume(def.volume);
-    }
-  }, [ttsVoices, voiceProfiles, ttsIsPlaying]);
+    setLocalEdgeError(null);
+    const nextProfile = resolveProfileForVoice(newURI, voiceProfiles, ttsVoices);
+    setTtsRate(nextProfile.rate);
+    setTtsPitch(nextProfile.pitch);
+    setTtsVolume(nextProfile.volume);
 
-  const handleResetVoiceProfiles = useCallback(() => {
-    const defaultMap: VoiceProfiles = {};
+    if (ttsIsPlayingRef.current && ttsChunksRef.current.length > 0) {
+      const resumeIdx = Math.min(ttsChunkIdxRef.current, ttsChunksRef.current.length - 1);
+      startChunkPlayback(ttsChunksRef.current, resumeIdx, newURI, nextProfile);
+    }
+  }, [ttsVoices, voiceProfiles, resolveProfileForVoice, startChunkPlayback]);
 
-    // Populate for each available system voice
-    ttsVoices.forEach(v => {
-      const def = getDefaultProfileForVoice(v.name || v.voiceURI);
-      defaultMap[v.voiceURI] = def;
-      defaultMap[v.name] = def;
+  // Reset only the currently selected voice to its default preset
+  const handleResetSelectedVoiceProfile = useCallback(() => {
+    if (!ttsVoiceURI) return;
+    const currentVoice = ttsVoices.find(v => v.voiceURI === ttsVoiceURI);
+    const def = getDefaultProfileForVoice(currentVoice?.name || ttsVoiceURI);
+
+    setVoiceProfiles(prev => {
+      const next = { ...prev, [ttsVoiceURI]: def };
+      if (currentVoice?.name) next[currentVoice.name] = def;
+      return next;
     });
 
-    // Populate explicit keywords for the 4 voices
-    defaultMap['ichiro'] = { rate: 2.0, pitch: 1.0, volume: 1.0 };
-    defaultMap['haruka'] = { rate: 1.6, pitch: 1.0, volume: 1.0 };
-    defaultMap['ayumi'] = { rate: 2.0, pitch: 1.2, volume: 1.0 };
-    defaultMap['sayaka'] = { rate: 2.0, pitch: 1.2, volume: 1.0 };
+    setTtsRate(def.rate);
+    setTtsPitch(def.pitch);
+    setTtsVolume(def.volume);
+    if (ttsIsPlayingRef.current && isLocalEdgeVoiceURI(ttsVoiceURI)) {
+      localEdgePlayerRef.current?.setVolume(def.volume);
+    }
 
+    setResetStatus('single');
+    setTimeout(() => setResetStatus(null), 2000);
+  }, [ttsVoices, ttsVoiceURI]);
+
+  // Reset all voices to their default presets
+  const handleResetAllVoiceProfiles = useCallback(() => {
+    const defaultMap = buildDefaultVoiceProfilesMap(ttsVoices);
     setVoiceProfiles(defaultMap);
     localStorage.setItem('solid_studio_tts_voice_profiles', JSON.stringify(defaultMap));
+    localStorage.setItem(TTS_PROFILES_VERSION_KEY, TTS_PROFILES_VERSION);
 
-    // Update current active voice settings immediately
     const currentVoice = ttsVoices.find(v => v.voiceURI === ttsVoiceURI);
     const activeDef = getDefaultProfileForVoice(currentVoice?.name || ttsVoiceURI);
     setTtsRate(activeDef.rate);
     setTtsPitch(activeDef.pitch);
     setTtsVolume(activeDef.volume);
+    if (ttsIsPlayingRef.current && isLocalEdgeVoiceURI(ttsVoiceURI)) {
+      localEdgePlayerRef.current?.setVolume(activeDef.volume);
+    }
 
-    setResetStatus(true);
-    setTimeout(() => setResetStatus(false), 2000);
+    setResetStatus('all');
+    setTimeout(() => setResetStatus(null), 2000);
   }, [ttsVoices, ttsVoiceURI]);
 
   const handleRateChange = useCallback((newRate: number) => {
@@ -632,6 +866,9 @@ export default function App() {
 
   const handleVolumeChange = useCallback((newVolume: number) => {
     setTtsVolume(newVolume);
+    if (ttsIsPlayingRef.current && isLocalEdgeVoiceURI(ttsVoiceURI)) {
+      localEdgePlayerRef.current?.setVolume(newVolume);
+    }
     if (ttsVoiceURI) {
       const voiceObj = ttsVoices.find(v => v.voiceURI === ttsVoiceURI);
       const voiceName = voiceObj?.name;
@@ -948,12 +1185,12 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
             } catch {}
           }
 
-          if (response.ok) {
+          if (response && response.ok) {
             break; // Success!
           }
 
-          const errData = await response.json().catch(() => ({}));
-          lastErrorMsg = errData.error?.message || response.statusText || `HTTP ${response.status}`;
+          const errData = response ? await response.json().catch(() => ({})) : {};
+          lastErrorMsg = errData.error?.message || response?.statusText || (response ? `HTTP ${response.status}` : 'Network error');
 
           // If model doesn't exist or is deprecated, try next candidate
           if (lastErrorMsg.includes('does not exist') || lastErrorMsg.includes('deprecated') || lastErrorMsg.includes('model_not_found')) {
@@ -1270,14 +1507,27 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
           </div>
         </div>
 
-        <div className="hidden md:flex flex-col items-end gap-1 text-[var(--text-color-base)] font-bold shrink-0 ml-3 sm:ml-4 w-28 sm:w-32">
-          <div className="flex items-center gap-2">
-            <div className={`w-1.5 h-1.5 rounded-full ${isSearching ? 'bg-yellow-500 animate-pulse' : 'bg-[var(--accent-color)] animate-pulse'}`}></div>
-            <span className={isSearching ? 'text-yellow-500' : 'text-[var(--accent-color)]'}>
-              {isSearching ? (language === 'EN' ? 'PROCESSING...' : '処理中...') : 'STABLE'}
-            </span>
+        <div className="flex items-center gap-3 shrink-0 ml-2 sm:ml-4">
+          <div className="hidden md:flex flex-col items-end gap-1 text-[var(--text-color-base)] font-bold w-24 sm:w-28">
+            <div className="flex items-center gap-2">
+              <div className={`w-1.5 h-1.5 rounded-full ${isSearching ? 'bg-yellow-500 animate-pulse' : 'bg-[var(--accent-color)] animate-pulse'}`}></div>
+              <span className={isSearching ? 'text-yellow-500' : 'text-[var(--accent-color)]'}>
+                {isSearching ? (language === 'EN' ? 'PROCESSING...' : '処理中...') : 'STABLE'}
+              </span>
+            </div>
+            <div className="text-[8px] text-[var(--text-color-dim)]">VER_5.4.0_{language}</div>
           </div>
-          <div className="text-[8px] text-[var(--text-color-dim)]">VER_5.4.0_{language}</div>
+
+          <a
+            href={typeof window !== 'undefined' ? window.location.href : '/'}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1.5 border border-[var(--border-color)] bg-[var(--bg-color-card)] hover:bg-[var(--border-color)] text-[var(--text-color-base)] hover:text-[var(--text-color-highlight)] px-2.5 h-[30px] rounded-sm transition-colors font-bold text-[10px] shrink-0 cursor-pointer"
+            title={language === 'EN' ? 'Open in new window' : '別窓で開く'}
+          >
+            <ExternalLink size={12} className="shrink-0" />
+            <span>{language === 'EN' ? 'NEW WIN' : '別窓で開く'}</span>
+          </a>
         </div>
       </header>
 
@@ -1350,9 +1600,55 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
 
             {/* TTS PANEL - full controls in sidebar */}
             <div className="border border-[var(--border-color)] p-3.5 bg-[var(--bg-color-card)] rounded-sm mt-4 transition-colors duration-300">
-              <div className="text-[var(--text-color-dim)] font-bold mb-3.5 text-[11px] flex items-center gap-1.5">
+              <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px] flex items-center gap-1.5">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-all ${ ttsIsPlaying ? 'bg-[var(--accent-color)] animate-pulse' : 'bg-[var(--border-color-highlight)]'}`}></span>
                 <span>{language === 'EN' ? '09 VOICE (TTS)' : '09 音声 (TTS)'}</span>
+              </div>
+
+              {/* Local Edge-TTS (127.0.0.1:5055) Health Status & Recheck */}
+              <div className="mb-3.5 p-2 bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        localEdgeHealth === 'online'
+                          ? 'bg-emerald-500'
+                          : localEdgeHealth === 'checking'
+                          ? 'bg-yellow-500 animate-pulse'
+                          : 'bg-[var(--text-color-dim)]'
+                      }`}
+                    />
+                    <span className="text-[10px] font-bold text-[var(--text-color-dim)] truncate normal-case tracking-normal">
+                      Edge-TTS 5055
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className={`text-[10px] font-mono font-bold ${
+                      localEdgeHealth === 'online'
+                        ? 'text-[var(--text-color-highlight)]'
+                        : 'text-[var(--text-color-dim)]'
+                    }`}>
+                      {localEdgeHealth === 'online'
+                        ? (language === 'EN' ? 'ONLINE' : '接続中')
+                        : localEdgeHealth === 'checking'
+                        ? (language === 'EN' ? 'CHECK...' : '確認中...')
+                        : (language === 'EN' ? 'OFFLINE' : '未接続')}
+                    </span>
+                    <button
+                      onClick={handleRecheckLocalEdge}
+                      disabled={localEdgeHealth === 'checking'}
+                      className="px-1.5 py-0.5 text-[9px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:bg-[var(--border-color)] hover:text-[var(--text-color-highlight)] rounded-sm transition-colors disabled:opacity-40 cursor-pointer"
+                      title={language === 'EN' ? 'Recheck http://127.0.0.1:5055/health' : 'http://127.0.0.1:5055/health の疎通を再確認'}
+                    >
+                      {language === 'EN' ? 'RECHECK' : '再確認'}
+                    </button>
+                  </div>
+                </div>
+                {localEdgeError && (
+                  <div className="mt-1.5 text-[9px] text-red-400 normal-case tracking-normal leading-snug">
+                    {localEdgeError}
+                  </div>
+                )}
               </div>
 
               {/* Play / Stop */}
@@ -1371,10 +1667,17 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
               <div className="mb-4">
                 <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
                   <span>{language === 'EN' ? 'SPEED' : '速度 (SPEED)'}</span>
-                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">{ttsRate.toFixed(1)}x</span>
+                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
+                    {formatRateLabel(ttsRate)}x
+                    {isLocalEdgeVoiceURI(ttsVoiceURI) && (
+                      <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
+                        ({formatEdgeTtsRate(ttsRate)})
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <input type="range" value={ttsRate} onChange={(e) => handleRateChange(Number(e.target.value))}
-                  min={0.5} max={4.0} step={0.1}
+                  min={0.5} max={4.0} step={0.05}
                   className="w-full industrial-slider" />
               </div>
 
@@ -1393,7 +1696,14 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
               <div className="mb-4">
                 <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
                   <span>{language === 'EN' ? 'PITCH' : '音程 (PITCH)'}</span>
-                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">{ttsPitch.toFixed(1)}</span>
+                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
+                    {ttsPitch.toFixed(1)}
+                    {isLocalEdgeVoiceURI(ttsVoiceURI) && (
+                      <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
+                        ({formatEdgeTtsPitch(ttsPitch)})
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <input type="range" value={ttsPitch} onChange={(e) => handlePitchChange(Number(e.target.value))}
                   min={0.5} max={2.0} step={0.1}
@@ -1405,24 +1715,38 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
                 <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">{language === 'EN' ? 'VOICE' : 'ボイス (VOICE)'}</div>
                 <select value={ttsVoiceURI} onChange={(e) => handleVoiceChange(e.target.value)}
                   className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)] normal-case tracking-normal cursor-pointer">
-                  {ttsVoices.map(v => (
-                    <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
+                  {unifiedVoiceOptions.map(opt => (
+                    <option key={opt.voiceURI} value={opt.voiceURI}>{opt.label}</option>
                   ))}
                 </select>
               </div>
 
-              {/* Reset to defaults button */}
-              <div className="mt-4 pt-3 border-t border-[var(--border-color)]">
+              {/* Reset buttons: Selected voice / All voices */}
+              <div className="mt-4 pt-3 border-t border-[var(--border-color)] flex flex-col gap-1.5">
                 <button
-                  onClick={handleResetVoiceProfiles}
-                  title={language === 'EN' ? 'Reset all 4 voices to default (Ichiro 2.0x, Haruka 1.6x, Ayumi 2.0x, Sayaka 2.0x)' : '4つの音声を初期設定に戻す（一郎 2.0x, はるか 1.6x, あゆみ 2.0x, さやか 2.0x）'}
-                  className="w-full py-2 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer"
+                  onClick={handleResetSelectedVoiceProfile}
+                  title={language === 'EN' ? 'Reset selected voice to default' : '選択中ボイスの速度・音程・音量を初期設定に戻す'}
+                  className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
                 >
-                  <RotateCcw size={11} className={`shrink-0 ${resetStatus ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
+                  <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'single' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
+                  <span className="truncate">
+                    {resetStatus === 'single'
+                      ? (language === 'EN' ? 'RESET DONE!' : '初期設定に戻しました')
+                      : (language === 'EN'
+                          ? `RESET ${getVoiceShortLabel(ttsVoiceURI, true)}`
+                          : `${getVoiceShortLabel(ttsVoiceURI, false)}を初期設定`)}
+                  </span>
+                </button>
+                <button
+                  onClick={handleResetAllVoiceProfiles}
+                  title={language === 'EN' ? 'Reset all voices to default presets' : '全ボイスを初期設定に戻す'}
+                  className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
+                >
+                  <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'all' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
                   <span>
-                    {resetStatus 
-                      ? (language === 'EN' ? 'RESET COMPLETE!' : '初期設定に戻しました') 
-                      : (language === 'EN' ? 'RESET VOICES TO DEFAULT' : '音声を初期設定に戻す (RESET)')}
+                    {resetStatus === 'all'
+                      ? (language === 'EN' ? 'ALL RESET DONE!' : '全ボイスを初期設定に戻しました')
+                      : (language === 'EN' ? 'RESET ALL VOICES' : '全ボイス初期設定')}
                   </span>
                 </button>
               </div>
@@ -1492,7 +1816,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
                    onClick={ttsIsPlaying ? ttsStop : ttsPlayFromTop}
                    disabled={!output}
                    title={ttsIsPlaying ? (language === 'EN' ? 'Stop Voice (STOP)' : '音声停止 (STOP)') : (language === 'EN' ? 'Play Voice (PLAY)' : '音声再生 (PLAY)')}
-                   className={`h-[30px] flex items-center gap-1.5 px-3 rounded-sm border font-bold text-[11px] transition-all disabled:opacity-30 disabled:cursor-not-allowed shrink-0 ${
+                   className={`h-[30px] flex items-center gap-1.5 px-3 rounded-sm border font-bold text-[11px] transition-all disabled:opacity-30 disabled:cursor-not-allowed shrink-0 cursor-pointer ${
                      ttsIsPlaying
                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-base)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)]'
@@ -1511,6 +1835,20 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
                      </>
                    )}
                  </button>
+
+                 {/* Toolbar Voice Switcher (Relay switches mid-playback) */}
+                 <select
+                   value={ttsVoiceURI}
+                   onChange={(e) => handleVoiceChange(e.target.value)}
+                   title={language === 'EN' ? 'Switch Voice (Relay playback if speaking)' : 'ボイス切替（読み上げ中の変更で続きからリレー再生）'}
+                   className="h-[30px] bg-[var(--bg-color-card)] border border-[var(--border-color)] rounded-sm px-2 text-[var(--text-color-highlight)] text-[11px] font-bold outline-none focus:border-[var(--text-color-dim)] normal-case tracking-normal cursor-pointer max-w-[190px] truncate shrink-0"
+                 >
+                   {unifiedVoiceOptions.map(opt => (
+                     <option key={opt.voiceURI} value={opt.voiceURI} className="bg-[var(--bg-color-card)] text-[var(--text-color-highlight)]">
+                       {opt.label}
+                     </option>
+                   ))}
+                 </select>
 
                  <div className="w-px h-4 bg-[var(--border-color)] shrink-0"></div>
 

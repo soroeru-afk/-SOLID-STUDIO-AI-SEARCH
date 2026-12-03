@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solid-studio-ai-search-v13';
+const CACHE_NAME = 'solid-studio-ai-search-v14';
 const urlsToCache = [
   './',
   './index.html'
@@ -28,8 +28,14 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  // Pass through non-GET requests (like POST to Groq/Gemini APIs) directly to network
-  if (event.request.method !== 'GET' || event.request.url.includes('groq.com') || event.request.url.includes('googleapis.com')) {
+  // Pass through non-GET requests and external/local API calls (Groq, Gemini, local Edge-TTS) directly to network
+  if (
+    event.request.method !== 'GET' ||
+    event.request.url.includes('groq.com') ||
+    event.request.url.includes('googleapis.com') ||
+    event.request.url.includes('127.0.0.1') ||
+    event.request.url.includes('localhost')
+  ) {
     return;
   }
 
