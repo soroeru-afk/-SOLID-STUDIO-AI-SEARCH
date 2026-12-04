@@ -1522,11 +1522,11 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
             href={typeof window !== 'undefined' ? window.location.href : '/'}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 border border-[var(--border-color)] bg-[var(--bg-color-card)] hover:bg-[var(--border-color)] text-[var(--text-color-base)] hover:text-[var(--text-color-highlight)] px-2.5 h-[30px] rounded-sm transition-colors font-bold text-[10px] shrink-0 cursor-pointer"
+            className="flex items-center justify-center border border-white bg-transparent hover:bg-white/10 text-white w-[30px] h-[30px] rounded-sm transition-colors shrink-0 cursor-pointer"
             title={language === 'EN' ? 'Open in new window' : '別窓で開く'}
+            aria-label={language === 'EN' ? 'Open in new window' : '別窓で開く'}
           >
-            <ExternalLink size={12} className="shrink-0" />
-            <span>{language === 'EN' ? 'NEW WIN' : '別窓で開く'}</span>
+            <ExternalLink size={14} className="shrink-0" />
           </a>
         </div>
       </header>
