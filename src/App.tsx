@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Square, Volume2, Scan, ExternalLink } from 'lucide-react';
+import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Pause, Square, Volume2, Scan, ExternalLink } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -405,6 +405,7 @@ export default function App() {
   const [ttsPitch, setTtsPitch] = useState(() => getInitialTtsValue('pitch'));
   const [ttsVolume, setTtsVolume] = useState(() => getInitialTtsValue('volume'));
   const [ttsIsPlaying, setTtsIsPlaying] = useState(false);
+  const [ttsIsPaused, setTtsIsPaused] = useState(false);
   const [resetStatus, setResetStatus] = useState<'single' | 'all' | null>(null);
   const [localEdgeHealth, setLocalEdgeHealth] = useState<'checking' | 'online' | 'offline'>('checking');
   const [localEdgeError, setLocalEdgeError] = useState<string | null>(null);
@@ -418,6 +419,7 @@ export default function App() {
   const ttsChunksRef = useRef<string[]>([]);
   const ttsChunkIdxRef = useRef<number>(0);
   const ttsIsPlayingRef = useRef<boolean>(false);
+  const ttsIsPausedRef = useRef<boolean>(false);
   const ttsSessionRef = useRef<number>(0);
 
   // Search/Edit State
@@ -594,7 +596,9 @@ export default function App() {
     localEdgePlayerRef.current?.stop();
     window.speechSynthesis.cancel();
     ttsIsPlayingRef.current = false;
+    ttsIsPausedRef.current = false;
     setTtsIsPlaying(false);
+    setTtsIsPaused(false);
   }, []);
 
   // Stop TTS when output changes
@@ -622,7 +626,9 @@ export default function App() {
     ttsChunksRef.current = chunks;
     ttsChunkIdxRef.current = startIndex;
     ttsIsPlayingRef.current = true;
+    ttsIsPausedRef.current = false;
     setTtsIsPlaying(true);
+    setTtsIsPaused(false);
     setLocalEdgeError(null);
 
     if (isLocalEdgeVoiceURI(voiceURI)) {
@@ -642,14 +648,18 @@ export default function App() {
         onComplete: () => {
           if (sessionId === ttsSessionRef.current) {
             ttsIsPlayingRef.current = false;
+            ttsIsPausedRef.current = false;
             setTtsIsPlaying(false);
+            setTtsIsPaused(false);
           }
         },
         onError: (err) => {
           console.error('[LocalEdgeTTS]', err);
           if (sessionId === ttsSessionRef.current) {
             ttsIsPlayingRef.current = false;
+            ttsIsPausedRef.current = false;
             setTtsIsPlaying(false);
+            setTtsIsPaused(false);
             setLocalEdgeError(
               language === 'EN'
                 ? `Edge-TTS error: ${err.message}`
@@ -669,7 +679,9 @@ export default function App() {
       if (sessionId !== ttsSessionRef.current) return;
       if (idx >= chunks.length) {
         ttsIsPlayingRef.current = false;
+        ttsIsPausedRef.current = false;
         setTtsIsPlaying(false);
+        setTtsIsPaused(false);
         return;
       }
 
@@ -691,7 +703,9 @@ export default function App() {
       utterance.onerror = () => {
         if (sessionId !== ttsSessionRef.current) return;
         ttsIsPlayingRef.current = false;
+        ttsIsPausedRef.current = false;
         setTtsIsPlaying(false);
+        setTtsIsPaused(false);
       };
 
       ttsUtteranceRef.current = utterance;
@@ -700,6 +714,79 @@ export default function App() {
 
     playBrowserChunk(startIndex);
   }, [ttsStop, language]);
+
+  const ttsPause = useCallback(() => {
+    if (!ttsIsPlayingRef.current || ttsIsPausedRef.current) return;
+    ttsIsPausedRef.current = true;
+    setTtsIsPaused(true);
+    if (isLocalEdgeVoiceURI(ttsVoiceURI)) {
+      void localEdgePlayerRef.current?.pause();
+    } else {
+      window.speechSynthesis.pause();
+    }
+  }, [ttsVoiceURI]);
+
+  const ttsResume = useCallback(() => {
+    if (!ttsIsPlayingRef.current || !ttsIsPausedRef.current) return;
+    ttsIsPausedRef.current = false;
+    setTtsIsPaused(false);
+    if (isLocalEdgeVoiceURI(ttsVoiceURI)) {
+      void localEdgePlayerRef.current?.resume();
+    } else {
+      if (window.speechSynthesis.paused || window.speechSynthesis.speaking) {
+        window.speechSynthesis.resume();
+      } else if (ttsChunksRef.current.length > 0) {
+        const resumeIdx = Math.min(ttsChunkIdxRef.current, ttsChunksRef.current.length - 1);
+        startChunkPlayback(ttsChunksRef.current, resumeIdx, ttsVoiceURI, {
+          rate: ttsRate,
+          pitch: ttsPitch,
+          volume: ttsVolume,
+        });
+      }
+    }
+  }, [ttsVoiceURI, startChunkPlayback, ttsRate, ttsPitch, ttsVolume]);
+
+  const ttsTogglePause = useCallback(() => {
+    if (!ttsIsPlayingRef.current) return;
+    if (ttsIsPausedRef.current) {
+      ttsResume();
+    } else {
+      ttsPause();
+    }
+  }, [ttsPause, ttsResume]);
+
+  // Press Spacebar during TTS playback to pause / resume (skip when typing in text inputs/editors)
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (!ttsIsPlayingRef.current) return;
+
+      const isTextEditable = (el: HTMLElement | null) => {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (tag === 'INPUT') {
+          const inputType = ((el as HTMLInputElement).type || 'text').toLowerCase();
+          return !['range', 'button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'color'].includes(inputType);
+        }
+        return false;
+      };
+
+      const target = e.target as HTMLElement | null;
+      const active = document.activeElement as HTMLElement | null;
+      if (isTextEditable(target) || isTextEditable(active)) return;
+
+      e.preventDefault();
+      ttsTogglePause();
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown, true);
+    };
+  }, [ttsTogglePause]);
 
   const stripMarkdownForTts = useCallback((raw: string) => {
     return raw
@@ -777,7 +864,7 @@ export default function App() {
     setTtsPitch(nextProfile.pitch);
     setTtsVolume(nextProfile.volume);
 
-    if (ttsIsPlayingRef.current && ttsChunksRef.current.length > 0) {
+    if ((ttsIsPlayingRef.current || ttsIsPausedRef.current) && ttsChunksRef.current.length > 0) {
       const resumeIdx = Math.min(ttsChunkIdxRef.current, ttsChunksRef.current.length - 1);
       startChunkPlayback(ttsChunksRef.current, resumeIdx, newURI, nextProfile);
     }
@@ -1651,11 +1738,27 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
                 )}
               </div>
 
-              {/* Play / Stop */}
+              {/* Play / Pause / Stop */}
               <div className="flex gap-2 mb-4">
-                <button onClick={ttsPlayFromTop} disabled={!output || ttsIsPlaying} title={language === "EN" ? "Read from top" : "先頭から読み上げ"}
-                  className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer">
-                  <span>▶</span><span>{language === 'EN' ? 'PLAY' : '再生'}</span>
+                <button
+                  onClick={!ttsIsPlaying ? ttsPlayFromTop : (ttsIsPaused ? ttsResume : ttsPause)}
+                  disabled={!output}
+                  title={
+                    !ttsIsPlaying
+                      ? (language === 'EN' ? 'Read from top' : '先頭から読み上げ')
+                      : ttsIsPaused
+                      ? (language === 'EN' ? 'Resume (Space)' : '読み上げ再開 (Space)')
+                      : (language === 'EN' ? 'Pause (Space)' : '一時停止 (Space)')
+                  }
+                  className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {!ttsIsPlaying ? (
+                    <><span>▶</span><span>{language === 'EN' ? 'PLAY' : '再生'}</span></>
+                  ) : ttsIsPaused ? (
+                    <><span>▶</span><span>{language === 'EN' ? 'RESUME' : '再開'}</span></>
+                  ) : (
+                    <><span>⏸</span><span>{language === 'EN' ? 'PAUSE' : '一時停止'}</span></>
+                  )}
                 </button>
                 <button onClick={ttsStop} disabled={!ttsIsPlaying} title={language === "EN" ? "Stop" : "停止"}
                   className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer">
@@ -1811,30 +1914,55 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
               {/* TEXT FORMATTING TOOLBAR */}
               <div className="flex items-center gap-2.5 shrink-0 h-full text-[var(--text-color-dim)] pr-2 hidden md:flex">
                  
-                 {/* Voice Play/Stop Toggle */}
+                 {/* Voice Play / Pause / Stop Controls */}
                  <button
-                   onClick={ttsIsPlaying ? ttsStop : ttsPlayFromTop}
+                   onClick={!ttsIsPlaying ? ttsPlayFromTop : ttsTogglePause}
                    disabled={!output}
-                   title={ttsIsPlaying ? (language === 'EN' ? 'Stop Voice (STOP)' : '音声停止 (STOP)') : (language === 'EN' ? 'Play Voice (PLAY)' : '音声再生 (PLAY)')}
+                   title={
+                     !ttsIsPlaying
+                       ? (language === 'EN' ? 'Play Voice (PLAY)' : '音声再生 (PLAY)')
+                       : ttsIsPaused
+                       ? (language === 'EN' ? 'Resume Voice (Space)' : '音声再開 (Space)')
+                       : (language === 'EN' ? 'Pause Voice (Space)' : '一時停止 (Space)')
+                   }
                    className={`h-[30px] flex items-center gap-1.5 px-3 rounded-sm border font-bold text-[11px] transition-all disabled:opacity-30 disabled:cursor-not-allowed shrink-0 cursor-pointer ${
                      ttsIsPlaying
                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-base)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)]'
                    }`}
                  >
-                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${ttsIsPlaying ? 'bg-[var(--accent-color)] animate-pulse' : 'bg-[var(--border-color-highlight)]'}`} />
-                   {ttsIsPlaying ? (
-                     <>
-                       <Square size={11} className="fill-current shrink-0" />
-                       <span>{language === 'EN' ? 'STOP' : '停止'}</span>
-                     </>
-                   ) : (
+                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
+                     ttsIsPlaying
+                       ? (ttsIsPaused ? 'bg-[var(--text-color-dim)]' : 'bg-[var(--accent-color)] animate-pulse')
+                       : 'bg-[var(--border-color-highlight)]'
+                   }`} />
+                   {!ttsIsPlaying ? (
                      <>
                        <Play size={11} className="fill-current shrink-0" />
                        <span>{language === 'EN' ? 'PLAY' : '再生'}</span>
                      </>
+                   ) : ttsIsPaused ? (
+                     <>
+                       <Play size={11} className="fill-current shrink-0" />
+                       <span>{language === 'EN' ? 'PAUSED' : '一時停止中'}</span>
+                     </>
+                   ) : (
+                     <>
+                       <Pause size={11} className="fill-current shrink-0" />
+                       <span>{language === 'EN' ? 'PAUSE' : '一時停止'}</span>
+                     </>
                    )}
                  </button>
+                 {ttsIsPlaying && (
+                   <button
+                     onClick={ttsStop}
+                     title={language === 'EN' ? 'Stop Voice (STOP)' : '音声停止 (STOP)'}
+                     className="h-[30px] flex items-center gap-1 px-2.5 rounded-sm border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] font-bold text-[11px] transition-all shrink-0 cursor-pointer"
+                   >
+                     <Square size={10} className="fill-current shrink-0" />
+                     <span>{language === 'EN' ? 'STOP' : '停止'}</span>
+                   </button>
+                 )}
 
                  {/* Toolbar Voice Switcher (Relay switches mid-playback) */}
                  <select

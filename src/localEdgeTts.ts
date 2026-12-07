@@ -167,6 +167,8 @@ export class LocalEdgeTtsPlayer {
   private stopResolve: (() => void) | null = null;
   private workingStrategy: TtsRequestStrategy | null = null;
   private liveVolume = 1.0;
+  private isPaused = false;
+  private pauseWaiters: Array<() => void> = [];
 
   private ensureAudioContext(): AudioContext {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
@@ -174,6 +176,48 @@ export class LocalEdgeTtsPlayer {
       this.audioCtx = new AudioCtx();
     }
     return this.audioCtx;
+  }
+
+  private async waitIfPaused(sessionId: number): Promise<void> {
+    if (!this.isPaused || sessionId !== this.sessionId) return;
+    await new Promise<void>((resolve) => {
+      this.pauseWaiters.push(resolve);
+    });
+  }
+
+  private resolvePauseWaiters(): void {
+    if (this.pauseWaiters.length === 0) return;
+    const waiters = this.pauseWaiters.splice(0, this.pauseWaiters.length);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
+  public getIsPaused(): boolean {
+    return this.isPaused;
+  }
+
+  public async pause(): Promise<void> {
+    this.isPaused = true;
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      try {
+        await this.audioCtx.suspend();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public async resume(): Promise<void> {
+    this.isPaused = false;
+    this.resolvePauseWaiters();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      try {
+        await this.audioCtx.resume();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   public setVolume(volume: number): void {
@@ -186,6 +230,8 @@ export class LocalEdgeTtsPlayer {
 
   public stop(): void {
     this.sessionId += 1;
+    this.isPaused = false;
+    this.resolvePauseWaiters();
 
     for (const controller of this.activeControllers) {
       try {
@@ -436,7 +482,7 @@ export class LocalEdgeTtsPlayer {
 
     try {
       const ctx = this.ensureAudioContext();
-      if (ctx.state === 'suspended') {
+      if (!this.isPaused && ctx.state === 'suspended') {
         await ctx.resume();
       }
     } catch (err) {
@@ -448,6 +494,8 @@ export class LocalEdgeTtsPlayer {
 
     try {
       for (let i = startIndex; i < chunks.length; i++) {
+        if (mySession !== this.sessionId) return;
+        await this.waitIfPaused(mySession);
         if (mySession !== this.sessionId) return;
 
         onChunkStart?.(i);
@@ -461,10 +509,18 @@ export class LocalEdgeTtsPlayer {
         );
 
         if (mySession !== this.sessionId) return;
+        await this.waitIfPaused(mySession);
+        if (mySession !== this.sessionId) return;
 
         const ctx = this.ensureAudioContext();
-        if (ctx.state === 'suspended') {
+        if (!this.isPaused && ctx.state === 'suspended') {
           await ctx.resume();
+        }
+        if (this.isPaused) {
+          await this.waitIfPaused(mySession);
+          if (ctx.state === 'suspended') {
+            await ctx.resume();
+          }
         }
         if (mySession !== this.sessionId) return;
 
@@ -526,6 +582,7 @@ export class LocalEdgeTtsPlayer {
       }
 
       if (mySession === this.sessionId) {
+        this.isPaused = false;
         this.prefetchCache.clear();
         onComplete?.();
       }
