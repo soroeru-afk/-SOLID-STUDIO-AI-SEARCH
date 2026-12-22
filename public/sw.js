@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solid-studio-ai-search-v15';
+const CACHE_NAME = 'solid-studio-ai-search-v16';
 const urlsToCache = [
   './',
   './index.html'

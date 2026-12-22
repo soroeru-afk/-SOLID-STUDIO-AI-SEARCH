@@ -1,8 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
-import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Pause, Square, Volume2, Scan, ExternalLink } from 'lucide-react';
+import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Pause, Square, Volume2, Scan, ExternalLink, FolderOpen, GitCompareArrows } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import {
+  ArchiveComparisonModal,
+  type ArchiveComparisonPayload,
+  type ComparisonRow,
+  type ConflictStrategy,
+} from './ArchiveComparisonModal';
 import {
   LOCAL_EDGE_VOICES,
   LocalEdgeTtsPlayer,
@@ -18,6 +24,7 @@ import {
 
 // IndexedDB for File System API handle
 const GAI_CLOUD_DIR_KEY = 'GAI_CLOUD_DIR_HANDLE';
+const GAI_ARCHIVE_DIR_KEY = 'GAI_ARCHIVE_DIR_HANDLE';
 const GAI_IDB_NAME = 'GAI_CLOUD_IDB';
 const GAI_IDB_STORE = 'handles';
 
@@ -1077,6 +1084,7 @@ export default function App() {
     localStorage.setItem('solid_studio_language', language); 
     setSaveTxtStatus(language === 'EN' ? 'EXPORT (TXT)' : 'テキスト保存 (TXT)');
     setSaveJsonStatus(language === 'EN' ? 'ARCHIVE (JSON)' : '履歴保存 (JSON)');
+    setArchiveDirName(prev => (prev === '未設定' || prev === 'Not Set') ? (language === 'EN' ? 'Not Set' : '未設定') : prev);
   }, [language]);
 
   const loadHistory = (item: HistoryItem) => {
@@ -1304,7 +1312,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
         timestamp: new Date().toLocaleTimeString('ja-JP'),
         result: text
       };
-      setHistory(prev => [newHistory, ...prev].slice(0, 10));
+      setHistory(prev => [newHistory, ...prev].slice(0, 200));
       
     } catch (error: any) {
       console.error(error);
@@ -1337,10 +1345,18 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
   const [saveTxtStatus, setSaveTxtStatus] = useState(language === 'EN' ? 'EXPORT (TXT)' : 'テキスト保存 (TXT)');
   const [saveJsonStatus, setSaveJsonStatus] = useState(language === 'EN' ? 'ARCHIVE (JSON)' : '履歴保存 (JSON)');
   const [driveDirName, setDriveDirName] = useState(language === 'EN' ? 'Not Set' : '未設定');
+  const [archiveDirName, setArchiveDirName] = useState(language === 'EN' ? 'Not Set' : '未設定');
+  const [archiveDirNotice, setArchiveDirNotice] = useState<string | null>(null);
+  const [comparisonPayload, setComparisonPayload] = useState<ArchiveComparisonPayload | null>(null);
+  const [isComparisonOpen, setIsComparisonOpen] = useState(false);
   const isIframe = window.self !== window.top;
 
-  // Load handle name on mount
+  // Load handle names on mount (TXT drive handle & Archive JSON handle are stored separately)
   useEffect(() => {
+    gaiIdbGet(GAI_ARCHIVE_DIR_KEY).then(handle => {
+      if (handle) setArchiveDirName(handle.name);
+    }).catch(() => {});
+
     if (isIframe) {
       setDriveDirName(language === 'EN' ? 'Browser DL Folder (iframe limit)' : 'ブラウザのDLフォルダ (iframe制限)');
       return;
@@ -1350,19 +1366,21 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     }).catch(() => {});
   }, [isIframe]);
 
-  // 共通ファイル保存処理（ドライブ保存 または ブラウザダウンロード）
+  const triggerBrowserDownload = (contentStr: string, filename: string, mimeType: string, onDone: () => void) => {
+    const blob = new Blob([contentStr], { type: `${mimeType};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
+    onDone();
+  };
+
+  // 共通ファイル保存処理（通常のテキスト保存用：GAI_CLOUD_DIR_KEY）
   const saveToFile = async (contentStr: string, filename: string, mimeType: string, onDone: () => void) => {
-    const fallbackDownload = () => {
-      const blob = new Blob([contentStr], { type: `${mimeType};charset=utf-8` });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
-      onDone();
-    };
+    const fallbackDownload = () => triggerBrowserDownload(contentStr, filename, mimeType, onDone);
 
     if (isIframe) {
       fallbackDownload();
@@ -1387,7 +1405,6 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
       }
 
       if (perm !== "granted") {
-        alert(language === "EN" ? "Folder access was not granted. Resetting configuration." : "フォルダへのアクセスが許可されませんでした。設定をリセットします。");
         await gaiIdbPut(GAI_CLOUD_DIR_KEY, null);
         setDriveDirName(language === "EN" ? "Not Set" : "未設定");
         fallbackDownload();
@@ -1405,6 +1422,101 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
         fallbackDownload();
       }
     }
+  };
+
+  // 履歴アーカイブ専用保存処理（GAI_ARCHIVE_DIR_KEY：テキスト保存とは分離）
+  const saveArchiveToFile = async (contentStr: string, filename: string, onDone: () => void) => {
+    const fallbackDownload = () => triggerBrowserDownload(contentStr, filename, "application/json", onDone);
+
+    try {
+      let handle = await gaiIdbGet(GAI_ARCHIVE_DIR_KEY) as any;
+      if (!handle) {
+        if (isIframe || !("showDirectoryPicker" in window)) {
+          fallbackDownload();
+          return;
+        }
+        handle = await (window as any).showDirectoryPicker({ mode: "readwrite" });
+        await gaiIdbPut(GAI_ARCHIVE_DIR_KEY, handle);
+        setArchiveDirName(handle.name);
+        setArchiveDirNotice(null);
+      }
+
+      let perm = await handle.queryPermission({ mode: "readwrite" });
+      if (perm !== "granted") {
+        perm = await handle.requestPermission({ mode: "readwrite" });
+      }
+
+      if (perm !== "granted") {
+        setArchiveDirNotice(
+          language === "EN"
+            ? "Folder permission denied. Saved to browser downloads instead."
+            : "保存先フォルダへのアクセス許可が得られなかったため、通常のダウンロードとして保存しました。"
+        );
+        await gaiIdbPut(GAI_ARCHIVE_DIR_KEY, null);
+        setArchiveDirName(language === "EN" ? "Not Set" : "未設定");
+        fallbackDownload();
+        return;
+      }
+
+      const fileHandle = await handle.getFileHandle(filename, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(contentStr);
+      await writable.close();
+      setArchiveDirNotice(null);
+      onDone();
+    } catch (err: any) {
+      console.error(err);
+      if (err?.name !== "AbortError") {
+        if (err?.name === "SecurityError") {
+          setArchiveDirNotice(
+            language === "EN"
+              ? "Folder access is blocked in iframe preview. Open in a new window to save directly to your chosen folder."
+              : "プレビュー(iframe)内ではブラウザ制限により指定フォルダへ直接書き込めません。右上の「別窓で開く」から開くと指定フォルダへ直接保存されます。"
+          );
+        }
+        fallbackDownload();
+      }
+    }
+  };
+
+  // 履歴アーカイブの保存先フォルダを明示的に指定
+  const handleSelectArchiveDir = async () => {
+    setArchiveDirNotice(null);
+    if (!("showDirectoryPicker" in window)) {
+      setArchiveDirNotice(
+        language === "EN"
+          ? "Folder picker is not supported in this browser."
+          : "お使いのブラウザはフォルダ指定に対応していません。"
+      );
+      return;
+    }
+    try {
+      const handle = await (window as any).showDirectoryPicker({ mode: "readwrite" });
+      await gaiIdbPut(GAI_ARCHIVE_DIR_KEY, handle);
+      setArchiveDirName(handle.name);
+      setArchiveDirNotice(null);
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      if (err?.name === "SecurityError" || isIframe) {
+        setArchiveDirNotice(
+          language === "EN"
+            ? 'Folder selection is restricted in preview iframe. Click "Open in new window" at the top-right to set a folder.'
+            : "プレビュー画面(iframe)内ではブラウザ制限によりフォルダ指定できません。右上の「別窓で開く」から開くと指定できます。"
+        );
+      } else {
+        setArchiveDirNotice(
+          language === "EN"
+            ? `Failed to select folder: ${err?.message || "Unknown error"}`
+            : `保存先フォルダの指定に失敗しました: ${err?.message || "不明なエラー"}`
+        );
+      }
+    }
+  };
+
+  const handleResetArchiveDir = async () => {
+    await gaiIdbPut(GAI_ARCHIVE_DIR_KEY, null);
+    setArchiveDirName(language === "EN" ? "Not Set" : "未設定");
+    setArchiveDirNotice(null);
   };
 
   // 1. 通常のテキスト保存（.txt）
@@ -1433,7 +1545,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     });
   };
 
-  // 2. 履歴も含めたJSONアーカイブ保存（.json）
+  // 2. 履歴も含めたJSONアーカイブ保存（.json）— 専用の保存先（GAI_ARCHIVE_DIR_KEY）を使用
   const handleExportJson = async () => {
     if (!output && history.length === 0) return;
     const now = new Date();
@@ -1466,7 +1578,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
 
     const jsonContent = JSON.stringify(archiveData, null, 2);
 
-    await saveToFile(jsonContent, filename, "application/json", () => {
+    await saveArchiveToFile(jsonContent, filename, () => {
       setSaveJsonStatus("SAVED (JSON)!");
       setTimeout(() => setSaveJsonStatus(language === "EN" ? "ARCHIVE (JSON)" : "履歴保存 (JSON)"), 2000);
     });
@@ -1477,6 +1589,154 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     setDriveDirName(language === "EN" ? "Not Set" : "未設定");
   };
 
+  const processImportedRaw = (raw: string, fileName: string) => {
+    try {
+      const data = JSON.parse(raw);
+
+      // 履歴配列があるアーカイブJSON、または履歴配列そのものの場合は比較モーダルを起動
+      if (Array.isArray(data?.history)) {
+        setComparisonPayload({
+          fileName,
+          exportedAt: typeof data.exportedAt === "string" ? data.exportedAt : undefined,
+          activeTab: typeof data.activeTab === "string" ? data.activeTab : undefined,
+          archiveOutput: typeof data.output === "string" ? data.output : undefined,
+          items: data.history,
+        });
+        setIsComparisonOpen(true);
+        return;
+      }
+
+      if (Array.isArray(data)) {
+        setComparisonPayload({
+          fileName,
+          items: data,
+        });
+        setIsComparisonOpen(true);
+        return;
+      }
+
+      if (data && typeof data === "object" && typeof data.keyword === "string" && typeof data.result === "string") {
+        setComparisonPayload({
+          fileName,
+          items: [data],
+        });
+        setIsComparisonOpen(true);
+        return;
+      }
+
+      if (data?.output !== undefined) {
+        setOutput(data.output);
+        if (data.activeTab) setActiveTab(data.activeTab);
+        setImportStatus("IMPORTED!");
+        setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
+        return;
+      }
+    } catch {
+      // テキストファイル（.txt）がインポートされた場合の互換性
+      setOutput(raw);
+      setActiveTab("SEARCH_BUFFER");
+      setImportStatus("IMPORTED!");
+      setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
+      return;
+    }
+
+    setImportStatus("ERROR!");
+    setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
+  };
+
+  const handleOpenCompareImport = async () => {
+    if (!isIframe && "showOpenFilePicker" in window) {
+      try {
+        const archiveHandle = await gaiIdbGet(GAI_ARCHIVE_DIR_KEY).catch(() => null);
+        const pickerOpts: any = {
+          multiple: false,
+          types: [
+            {
+              description: "Archive JSON / Text",
+              accept: {
+                "application/json": [".json"],
+                "text/plain": [".txt"],
+              },
+            },
+          ],
+        };
+        if (archiveHandle) {
+          pickerOpts.startIn = archiveHandle;
+        }
+        const [fileHandle] = await (window as any).showOpenFilePicker(pickerOpts);
+        const file = await fileHandle.getFile();
+        const raw = await file.text();
+        processImportedRaw(raw, file.name);
+        return;
+      } catch (err: any) {
+        if (err?.name === "AbortError") return;
+        // Fall back to standard file input
+      }
+    }
+    importFileRef.current?.click();
+  };
+
+  const handleConfirmArchiveImport = ({
+    selectedRows,
+    conflictStrategy,
+    restoreOutput,
+  }: {
+    selectedRows: ComparisonRow[];
+    conflictStrategy: ConflictStrategy;
+    restoreOutput: boolean;
+  }) => {
+    if (selectedRows.length > 0) {
+      setHistory((prev) => {
+        let next = [...prev];
+        const additions: HistoryItem[] = [];
+
+        for (let i = 0; i < selectedRows.length; i++) {
+          const row = selectedRows[i];
+          const incoming = row.incoming;
+
+          if (row.status === "CONFLICT" && conflictStrategy === "OVERWRITE" && row.matchedItem) {
+            const targetId = row.matchedItem.id;
+            const targetIdx = next.findIndex((h) => h.id === targetId);
+            if (targetIdx !== -1) {
+              next[targetIdx] = {
+                ...incoming,
+                id: targetId,
+              };
+              continue;
+            }
+          }
+
+          if (row.status === "SAME" && row.matchedItem) {
+            // 同一項目が明示的に選択された場合は重複を増やさず維持
+            continue;
+          }
+
+          // NEW または KEEP_BOTH の場合は重複しないIDで追加
+          let uniqueId = incoming.id;
+          while (!uniqueId || next.some((h) => h.id === uniqueId) || additions.some((a) => a.id === uniqueId)) {
+            uniqueId = `${incoming.id || Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`;
+          }
+          additions.push({
+            ...incoming,
+            id: uniqueId,
+          });
+        }
+
+        return [...additions, ...next];
+      });
+    }
+
+    if (restoreOutput && comparisonPayload?.archiveOutput) {
+      setOutput(comparisonPayload.archiveOutput);
+      setActiveTab(comparisonPayload.activeTab || "SEARCH_BUFFER");
+    }
+
+    setIsComparisonOpen(false);
+    setComparisonPayload(null);
+    setImportStatus("IMPORTED!");
+    setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
+  };
+
   const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1485,25 +1745,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     reader.onload = (event) => {
       try {
         const raw = event.target?.result as string;
-        try {
-          const data = JSON.parse(raw);
-          if (data.output !== undefined) setOutput(data.output);
-          if (Array.isArray(data.history)) {
-            setHistory(data.history);
-            // outputが空でも最新のhistoryがあれば復元
-            if (!data.output && data.history.length > 0) {
-              setOutput(data.history[0].result);
-              setPrompt(data.history[0].keyword);
-            }
-          }
-          if (data.activeTab) setActiveTab(data.activeTab);
-        } catch {
-          // テキストファイル（.txt）がインポートされた場合の互換性
-          setOutput(raw);
-          setActiveTab("SEARCH_BUFFER");
-        }
-        setImportStatus("IMPORTED!");
-        setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
+        processImportedRaw(raw, file.name);
       } catch (err) {
         setImportStatus("ERROR!");
         setTimeout(() => setImportStatus(language === "EN" ? "IMPORT" : "インポート (IMPORT)"), 2000);
@@ -2309,7 +2551,19 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
              </div>
 
              <div className="border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300 flex-1 flex flex-col h-1/2">
-               <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px] shrink-0">{language === 'EN' ? '08 HISTORY' : '08 履歴 (HISTORY)'}</div>
+               <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                 <div className="text-[var(--text-color-dim)] font-bold text-[11px]">
+                   {language === 'EN' ? `08 HISTORY (${history.length})` : `08 履歴 (${history.length})`}
+                 </div>
+                 <button
+                   onClick={handleOpenCompareImport}
+                   title={language === 'EN' ? 'Compare & Import past archive JSON' : '過去のアーカイブ履歴を読み込んで比較インポート'}
+                   className="px-2 py-0.5 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] rounded-sm flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                 >
+                   <GitCompareArrows size={11} />
+                   <span>{language === 'EN' ? 'COMPARE' : '比較読込'}</span>
+                 </button>
+               </div>
                <div className="flex flex-col gap-2 overflow-y-auto flex-1 pr-1">
                  {history.length === 0 ? (
                    <div className="py-8 text-center border border-dashed border-[var(--border-color)] text-[var(--text-color-dim)] text-[8px]">
@@ -2346,14 +2600,49 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
              
              <div className="mt-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
                <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px] flex justify-between items-center">
-                 <span>{language === 'EN' ? '09 DRIVE (SAVE LOCATION)' : '09 DRIVE 保存先'}</span>
-                 {driveDirName !== '未設定' && (
-                   <button onClick={handleResetDrive} className="text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer">{language === 'EN' ? 'CHANGE (CLEAR)' : '変更(CLEAR)'}</button>
+                 <span>{language === 'EN' ? '09 TXT SAVE LOCATION' : '09 テキスト保存先 (TXT)'}</span>
+                 {driveDirName !== '未設定' && driveDirName !== 'Not Set' && (
+                   <button onClick={handleResetDrive} className="text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer">{language === 'EN' ? 'CLEAR' : '解除'}</button>
                  )}
                </div>
                <div className="text-[11px] text-[var(--text-color-base)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center">
                  {driveDirName}
                </div>
+             </div>
+
+             <div className="mt-3 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
+               <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[10px] flex justify-between items-center gap-1">
+                 <span className="truncate">{language === 'EN' ? '10 ARCHIVE LOCATION (JSON)' : '10 履歴保存先 (JSON)'}</span>
+                 <div className="flex items-center gap-1.5 shrink-0">
+                   <button
+                     onClick={handleSelectArchiveDir}
+                     className="px-1.5 py-0.5 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-highlight)] hover:border-[var(--border-color-highlight)] rounded-sm flex items-center gap-1 cursor-pointer"
+                     title={language === 'EN' ? 'Specify folder for history archive' : '履歴保存(JSON)の保存先フォルダを指定'}
+                   >
+                     <FolderOpen size={11} />
+                     <span>{language === 'EN' ? 'SET' : '場所指定'}</span>
+                   </button>
+                   {archiveDirName !== '未設定' && archiveDirName !== 'Not Set' && (
+                     <button
+                       onClick={handleResetArchiveDir}
+                       className="text-[10px] text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer"
+                     >
+                       {language === 'EN' ? 'CLEAR' : '解除'}
+                     </button>
+                   )}
+                 </div>
+               </div>
+               <div
+                 className="text-[11px] text-[var(--text-color-highlight)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center font-mono normal-case"
+                 title={archiveDirName}
+               >
+                 {archiveDirName}
+               </div>
+               {archiveDirNotice && (
+                 <div className="mt-2 text-[10px] text-amber-400 leading-snug normal-case tracking-normal border border-amber-700/40 bg-[var(--bg-color-base)] p-1.5 rounded-sm">
+                   {archiveDirNotice}
+                 </div>
+               )}
              </div>
           </div>
         </aside>
@@ -2364,11 +2653,48 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
       <footer className="h-10 border-t border-[var(--border-color-highlight)] bg-[var(--bg-color-panel)] flex items-stretch shrink-0 text-[var(--text-color-base)] font-bold divide-x divide-[var(--border-color-highlight)] transition-colors duration-300 overflow-x-auto whitespace-nowrap relative z-20">
          <button onClick={handleCopy} className="px-6 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{copyStatus === 'COPIED!' ? 'COPIED!' : (language === 'EN' ? 'COPY' : '結果をコピー (COPY)')}</span></button>
          <button onClick={() => setOutput('')} className="px-6 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{language === 'EN' ? 'CLEAR' : 'クリア (CLEAR)'}</span></button>
-         <button onClick={() => importFileRef.current?.click()} className="px-6 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{importStatus === 'IMPORTED!' ? 'IMPORTED!' : importStatus === 'ERROR!' ? 'ERROR!' : (language === 'EN' ? 'IMPORT' : 'インポート (IMPORT)')}</span></button>
+         <button onClick={handleOpenCompareImport} className="px-6 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{importStatus === 'IMPORTED!' ? 'IMPORTED!' : importStatus === 'ERROR!' ? 'ERROR!' : (language === 'EN' ? 'IMPORT' : 'インポート (IMPORT)')}</span></button>
          <input type="file" ref={importFileRef} accept=".json,.txt" className="hidden" onChange={handleImport} />
          <button onClick={handleExportTxt} className="px-4 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{saveTxtStatus}</span></button>
-         <button onClick={handleExportJson} className="px-4 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"><span className="mt-1">{saveJsonStatus}</span></button>
+         <div className="flex-1 h-full flex items-stretch divide-x divide-[var(--border-color)]">
+           <button
+             onClick={handleExportJson}
+             title={
+               language === 'EN'
+                 ? `Save archive JSON (Location: ${archiveDirName})`
+                 : `履歴アーカイブを保存 (保存先: ${archiveDirName})`
+             }
+             className="px-4 flex-1 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors text-[11px] flex items-center justify-center cursor-pointer"
+           >
+             <span className="mt-1">{saveJsonStatus}</span>
+           </button>
+           <button
+             onClick={handleSelectArchiveDir}
+             title={
+               language === 'EN'
+                 ? `Specify archive save location (${archiveDirName})`
+                 : `履歴保存(JSON)の保存先フォルダを指定 (現在: ${archiveDirName})`
+             }
+             className="px-3 h-full hover:bg-[var(--bg-color-card)] hover:text-[var(--text-color-highlight)] transition-colors flex items-center justify-center cursor-pointer shrink-0"
+             aria-label={language === 'EN' ? 'Specify archive folder' : '履歴保存先フォルダを指定'}
+           >
+             <FolderOpen size={13} />
+           </button>
+         </div>
       </footer>
+
+      <ArchiveComparisonModal
+        isOpen={isComparisonOpen}
+        payload={comparisonPayload}
+        currentHistory={history}
+        currentOutput={output}
+        language={language}
+        onClose={() => {
+          setIsComparisonOpen(false);
+          setComparisonPayload(null);
+        }}
+        onConfirmImport={handleConfirmArchiveImport}
+      />
     </div>
   );
 }
