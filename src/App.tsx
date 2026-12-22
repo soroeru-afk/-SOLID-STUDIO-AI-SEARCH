@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Pause, Square, Volume2, Scan, ExternalLink, FolderOpen, GitCompareArrows } from 'lucide-react';
+import { Zap, Upload, Download, RotateCcw, MessageSquare, TerminalSquare, Loader2, Expand, Shrink, Image as ImageIcon, X, AlignLeft, AlignCenter, AlignRight, Type, ArrowDownUp, Play, Pause, Square, Volume2, Scan, ExternalLink, FolderOpen, GitCompareArrows, ChevronDown, Check, Palette, GripVertical, ChevronsUp, ArrowUp, ArrowDown, ChevronsDown, Trash2, ListChecks, SlidersHorizontal } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -9,6 +9,10 @@ import {
   type ComparisonRow,
   type ConflictStrategy,
 } from './ArchiveComparisonModal';
+import {
+  HistoryManagerModal,
+  type HistoryMoveDirection,
+} from './HistoryManagerModal';
 import {
   LOCAL_EDGE_VOICES,
   LocalEdgeTtsPlayer,
@@ -57,10 +61,87 @@ async function gaiIdbGet(key: string): Promise<FileSystemDirectoryHandle | null>
   });
 }
 
-type Theme = 'DARK' | 'BLACK' | 'MID' | 'RED' | 'LIGHT' | 'PAPER' | 'MONO' | 'GRAY';
+type Theme = 'MONO' | 'LIGHT' | 'GRAY' | 'BLACK' | 'DARK' | 'MID' | 'PAPER' | 'RED';
+
+const THEME_OPTIONS: { id: Theme; jpLabel: string; enLabel: string; swatchClass: string }[] = [
+  { id: 'MONO', jpLabel: '（モノトーン）', enLabel: '(Monotone)', swatchClass: 'bg-[#f6f6f6] border-[#94a3b8]' },
+  { id: 'LIGHT', jpLabel: '（ライト）', enLabel: '(Light)', swatchClass: 'bg-[#cbd5e1] border-[#64748b]' },
+  { id: 'GRAY', jpLabel: '（グレー）', enLabel: '(Gray)', swatchClass: 'bg-[#808080] border-[#525252]' },
+  { id: 'BLACK', jpLabel: '（ブラック）', enLabel: '(Black)', swatchClass: 'bg-[#050505] border-[#525252]' },
+  { id: 'DARK', jpLabel: '（ダーク）', enLabel: '(Dark)', swatchClass: 'bg-[#1a2333] border-[#3b4b66]' },
+  { id: 'MID', jpLabel: '（ミッド）', enLabel: '(Mid)', swatchClass: 'bg-[#3d4866] border-[#606f96]' },
+  { id: 'PAPER', jpLabel: '（ペーパー）', enLabel: '(Paper)', swatchClass: 'bg-[#d9532f] border-[#a33b1e]' },
+  { id: 'RED', jpLabel: '（レッド）', enLabel: '(Red)', swatchClass: 'bg-[#b55757] border-[#7d3434]' },
+];
 type EngineType = 'BALANCED' | 'DEEP_RESEARCH' | 'QUICK';
 type OutputFormat = 'STANDARD' | 'RAW_JSON' | 'MINIMAL';
 type Provider = 'GEMINI' | 'GROQ';
+
+type SidebarModuleId =
+  | 'PROVIDER'
+  | 'SEARCH_SYSTEM'
+  | 'VOICE'
+  | 'FONT'
+  | 'HISTORY'
+  | 'ARCHIVE_LOC'
+  | 'TXT_LOC';
+
+type SidebarSide = 'left' | 'right';
+
+interface SidebarLayout {
+  left: SidebarModuleId[];
+  right: SidebarModuleId[];
+}
+
+const ALL_SIDEBAR_MODULES: SidebarModuleId[] = [
+  'PROVIDER',
+  'SEARCH_SYSTEM',
+  'VOICE',
+  'FONT',
+  'HISTORY',
+  'ARCHIVE_LOC',
+  'TXT_LOC',
+];
+
+const DEFAULT_SIDEBAR_LAYOUT: SidebarLayout = {
+  left: ['PROVIDER', 'SEARCH_SYSTEM', 'VOICE', 'FONT'],
+  right: ['HISTORY', 'ARCHIVE_LOC', 'TXT_LOC'],
+};
+
+const SIDEBAR_LAYOUT_STORAGE_KEY = 'solid_studio_sidebar_layout_v3';
+
+function normalizeSidebarLayout(raw: any): SidebarLayout {
+  const validSet = new Set<SidebarModuleId>(ALL_SIDEBAR_MODULES);
+  const seen = new Set<SidebarModuleId>();
+  const left: SidebarModuleId[] = [];
+  const right: SidebarModuleId[] = [];
+
+  if (Array.isArray(raw?.left)) {
+    for (const id of raw.left) {
+      if (validSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        left.push(id);
+      }
+    }
+  }
+  if (Array.isArray(raw?.right)) {
+    for (const id of raw.right) {
+      if (validSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        right.push(id);
+      }
+    }
+  }
+
+  for (const id of ALL_SIDEBAR_MODULES) {
+    if (!seen.has(id)) {
+      if (DEFAULT_SIDEBAR_LAYOUT.left.includes(id)) left.push(id);
+      else right.push(id);
+    }
+  }
+
+  return { left, right };
+}
 
 interface HistoryItem {
   id: string;
@@ -452,6 +533,114 @@ export default function App() {
   const [copyStatus, setCopyStatus] = useState('結果をコピー (COPY)');
   const [importStatus, setImportStatus] = useState('インポート (IMPORT)');
   const importFileRef = useRef<HTMLInputElement>(null);
+  const [isHistorySelectMode, setIsHistorySelectMode] = useState(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
+  const [lastHistoryClickedId, setLastHistoryClickedId] = useState<string | null>(null);
+  const [isHistoryManagerOpen, setIsHistoryManagerOpen] = useState(false);
+
+  const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isThemeMenuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setIsThemeMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsThemeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isThemeMenuOpen]);
+
+  const handleCycleTheme = () => {
+    const idx = THEME_OPTIONS.findIndex((opt) => opt.id === theme);
+    const nextIdx = (idx + 1) % THEME_OPTIONS.length;
+    setTheme(THEME_OPTIONS[nextIdx].id);
+  };
+
+  const currentThemeOption = THEME_OPTIONS.find((opt) => opt.id === theme) || THEME_OPTIONS[0];
+
+  // Sidebar module ordering & cross-sidebar drag-and-drop state
+  const [sidebarLayout, setSidebarLayout] = useState<SidebarLayout>(() => {
+    try {
+      const saved = localStorage.getItem(SIDEBAR_LAYOUT_STORAGE_KEY);
+      if (saved) return normalizeSidebarLayout(JSON.parse(saved));
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_SIDEBAR_LAYOUT;
+  });
+  const [dragReadyModuleId, setDragReadyModuleId] = useState<SidebarModuleId | null>(null);
+  const [draggedModuleId, setDraggedModuleId] = useState<SidebarModuleId | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    side: SidebarSide;
+    targetId: SidebarModuleId | null;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_LAYOUT_STORAGE_KEY, JSON.stringify(sidebarLayout));
+  }, [sidebarLayout]);
+
+  useEffect(() => {
+    if (!dragReadyModuleId || draggedModuleId) return;
+    const clearReady = () => setDragReadyModuleId(null);
+    window.addEventListener('pointerup', clearReady);
+    window.addEventListener('mouseup', clearReady);
+    return () => {
+      window.removeEventListener('pointerup', clearReady);
+      window.removeEventListener('mouseup', clearReady);
+    };
+  }, [dragReadyModuleId, draggedModuleId]);
+
+  const moduleSectionNumbers = useMemo(() => {
+    const map = {} as Record<SidebarModuleId, string>;
+    const ordered = [...sidebarLayout.left, ...sidebarLayout.right];
+    ordered.forEach((id, idx) => {
+      map[id] = String(idx + 1).padStart(2, '0');
+    });
+    return map;
+  }, [sidebarLayout]);
+
+  const moveSidebarModule = useCallback(
+    (
+      sourceId: SidebarModuleId,
+      targetSide: SidebarSide,
+      targetId: SidebarModuleId | null,
+      position: 'before' | 'after'
+    ) => {
+      if (sourceId === targetId) return;
+      setSidebarLayout((prev) => {
+        const nextLeft = prev.left.filter((id) => id !== sourceId);
+        const nextRight = prev.right.filter((id) => id !== sourceId);
+        const targetList = targetSide === 'left' ? nextLeft : nextRight;
+
+        if (targetId === null) {
+          targetList.push(sourceId);
+        } else {
+          const idx = targetList.indexOf(targetId);
+          if (idx === -1) {
+            targetList.push(sourceId);
+          } else {
+            const insertIdx = position === 'before' ? idx : idx + 1;
+            targetList.splice(insertIdx, 0, sourceId);
+          }
+        }
+        return { left: nextLeft, right: nextRight };
+      });
+      setDraggedModuleId(null);
+      setDragReadyModuleId(null);
+      setDropIndicator(null);
+    },
+    []
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -1093,6 +1282,82 @@ export default function App() {
     setActiveTab('SEARCH_BUFFER');
   };
 
+  const handleMoveHistoryItems = useCallback(
+    (ids: Set<string>, direction: HistoryMoveDirection) => {
+      if (ids.size === 0) return;
+      setHistory((prev) => {
+        if (prev.length <= 1) return prev;
+        const arr = [...prev];
+        if (direction === 'TOP') {
+          const picked = arr.filter((item) => ids.has(item.id));
+          const rest = arr.filter((item) => !ids.has(item.id));
+          return [...picked, ...rest];
+        }
+        if (direction === 'BOTTOM') {
+          const rest = arr.filter((item) => !ids.has(item.id));
+          const picked = arr.filter((item) => ids.has(item.id));
+          return [...rest, ...picked];
+        }
+        if (direction === 'UP') {
+          for (let i = 1; i < arr.length; i++) {
+            if (ids.has(arr[i].id) && !ids.has(arr[i - 1].id)) {
+              const tmp = arr[i - 1];
+              arr[i - 1] = arr[i];
+              arr[i] = tmp;
+            }
+          }
+          return arr;
+        }
+        for (let i = arr.length - 2; i >= 0; i--) {
+          if (ids.has(arr[i].id) && !ids.has(arr[i + 1].id)) {
+            const tmp = arr[i + 1];
+            arr[i + 1] = arr[i];
+            arr[i] = tmp;
+          }
+        }
+        return arr;
+      });
+    },
+    []
+  );
+
+  const handleDeleteHistoryItems = useCallback((ids: Set<string>) => {
+    if (ids.size === 0) return;
+    setHistory((prev) => prev.filter((item) => !ids.has(item.id)));
+    setSelectedHistoryIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.delete(id));
+      return next;
+    });
+  }, []);
+
+  const handleToggleHistorySelect = useCallback(
+    (id: string, shiftKey = false) => {
+      setSelectedHistoryIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastHistoryClickedId && lastHistoryClickedId !== id) {
+          const idxA = history.findIndex((item) => item.id === lastHistoryClickedId);
+          const idxB = history.findIndex((item) => item.id === id);
+          if (idxA !== -1 && idxB !== -1) {
+            const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+            for (let i = start; i <= end; i++) {
+              next.add(history[i].id);
+            }
+            return next;
+          }
+        }
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+      setLastHistoryClickedId(id);
+    },
+    [history, lastHistoryClickedId]
+  );
+
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1125,7 +1390,8 @@ export default function App() {
     // Check API Key
     const currentKey = provider === 'GEMINI' ? (apiKey || process.env.GEMINI_API_KEY) : groqApiKey;
     if (!currentKey) {
-      setOutput(`// FATAL_ERROR: API_KEY_MISSING\n// 右側のパネル「00 PROVIDER & KEY」から${provider}のAPIキーを設定してください。`);
+      const providerNum = moduleSectionNumbers.PROVIDER || '05';
+      setOutput(`// FATAL_ERROR: API_KEY_MISSING\n// パネル「${providerNum} PROVIDER & KEY」から${provider}のAPIキーを設定してください。`);
       return;
     }
     
@@ -1320,7 +1586,8 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
       if (error?.status === 429 || error?.message?.includes('429') || error?.message?.includes('quota') || error?.message?.includes('Rate limit')) {
         errMsg = `// FATAL_ERROR: QUOTA_EXCEEDED\n// 利用制限に達しました。しばらく待ってから再度お試しください。\n// ${error?.message || ''}`;
       } else if (error?.message?.includes('Invalid API Key') || error?.message?.includes('invalid_api_key')) {
-        errMsg = `// ERROR: INVALID_API_KEY\n// 入力されたGroq APIキーが無効です。右側「00 プロバイダ & APIキー」でキー（gsk_...）を再確認してください。\n// ${error?.message || ''}`;
+        const providerNum = moduleSectionNumbers.PROVIDER || '05';
+        errMsg = `// ERROR: INVALID_API_KEY\n// 入力されたGroq APIキーが無効です。「${providerNum} プロバイダ & APIキー」でキー（gsk_...）を再確認してください。\n// ${error?.message || ''}`;
       }
       setOutput(errMsg);
     } finally {
@@ -1755,6 +2022,772 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     e.target.value = "";
   };
 
+  const renderSidebarGrip = (moduleId: SidebarModuleId) => (
+    <span
+      onMouseDown={() => setDragReadyModuleId(moduleId)}
+      onPointerDown={() => setDragReadyModuleId(moduleId)}
+      title={language === 'EN' ? 'Drag to move or reorder' : 'グリップをドラッグして並べ替え・左右移動'}
+      className="text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)] cursor-grab active:cursor-grabbing p-0.5 -ml-1 rounded-sm transition-colors shrink-0 inline-flex items-center select-none"
+    >
+      <GripVertical size={13} />
+    </span>
+  );
+
+  const renderSidebarModule = (moduleId: SidebarModuleId, side: SidebarSide) => {
+    const num = moduleSectionNumbers[moduleId] || '01';
+    const isDraggingThis = draggedModuleId === moduleId;
+    const showDropBefore =
+      dropIndicator?.side === side && dropIndicator?.targetId === moduleId && dropIndicator.position === 'before';
+    const showDropAfter =
+      dropIndicator?.side === side && dropIndicator?.targetId === moduleId && dropIndicator.position === 'after';
+
+    let body: React.ReactNode = null;
+    let extraCardClass = 'p-2.5 shrink-0';
+
+    switch (moduleId) {
+      case 'SEARCH_SYSTEM':
+        body = (
+          <>
+            <div className="text-[var(--text-color-dim)] font-bold mb-2.5 text-[11px] flex items-center gap-1">
+              {renderSidebarGrip(moduleId)}
+              <span className="truncate">{language === 'EN' ? `${num} SEARCH SYSTEM` : `${num} 検索設定 (SEARCH SYSTEM)`}</span>
+            </div>
+
+            {/* 密度 (DENSITY) */}
+            <div className="mb-3">
+              <div className="flex items-center justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px] gap-1.5">
+                <span className="truncate">{language === 'EN' ? 'DENSITY' : '密度 (DENSITY)'}</span>
+                <span className="text-[var(--text-color-highlight)] shrink-0 font-mono">{density}</span>
+              </div>
+              <input
+                type="range"
+                value={density}
+                onChange={(e) => setDensity(Number(e.target.value))}
+                min={1}
+                max={100}
+                className="w-full industrial-slider"
+              />
+            </div>
+
+            {/* エンジン (ENGINE) */}
+            <div className="mb-3 pt-2.5 border-t border-[var(--border-color)]">
+              <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">
+                {language === 'EN' ? 'ENGINE' : 'エンジン (ENGINE)'}
+              </div>
+              <div className="flex flex-col gap-1">
+                {(['BALANCED', 'DEEP_RESEARCH', 'QUICK'] as EngineType[]).map((e) => (
+                  <button
+                    key={e}
+                    onClick={() => setEngine(e)}
+                    className={`py-1 px-2 text-left font-bold border transition-colors rounded-sm text-[11px] cursor-pointer ${
+                      engine === e
+                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
+                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
+                    }`}
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 形式 (FORMAT) */}
+            <div className="pt-2.5 border-t border-[var(--border-color)]">
+              <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">
+                {language === 'EN' ? 'FORMAT' : '形式 (FORMAT)'}
+              </div>
+              <div className="flex flex-col gap-1">
+                {(['STANDARD', 'RAW_JSON', 'MINIMAL'] as OutputFormat[]).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setOutputFormat(f)}
+                    className={`py-1 px-2 text-left font-bold border transition-colors rounded-sm text-[11px] cursor-pointer ${
+                      outputFormat === f
+                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
+                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        );
+        break;
+
+      case 'VOICE':
+        extraCardClass = 'p-3 shrink-0';
+        body = (
+          <>
+            <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px] flex items-center gap-1.5">
+              {renderSidebarGrip(moduleId)}
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-all ${ttsIsPlaying ? 'bg-[var(--accent-color)] animate-pulse' : 'bg-[var(--border-color-highlight)]'}`}></span>
+              <span className="truncate">{language === 'EN' ? `${num} VOICE (TTS)` : `${num} 音声 (TTS)`}</span>
+            </div>
+
+            {/* Local Edge-TTS (127.0.0.1:5055) Health Status & Recheck */}
+            <div className="mb-3.5 p-2 bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      localEdgeHealth === 'online'
+                        ? 'bg-emerald-500'
+                        : localEdgeHealth === 'checking'
+                        ? 'bg-yellow-500 animate-pulse'
+                        : 'bg-[var(--text-color-dim)]'
+                    }`}
+                  />
+                  <span className="text-[10px] font-bold text-[var(--text-color-dim)] truncate normal-case tracking-normal">
+                    Edge-TTS 5055
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className={`text-[10px] font-mono font-bold ${
+                      localEdgeHealth === 'online'
+                        ? 'text-[var(--text-color-highlight)]'
+                        : 'text-[var(--text-color-dim)]'
+                    }`}
+                  >
+                    {localEdgeHealth === 'online'
+                      ? (language === 'EN' ? 'ONLINE' : '接続中')
+                      : localEdgeHealth === 'checking'
+                      ? (language === 'EN' ? 'CHECK...' : '確認中...')
+                      : (language === 'EN' ? 'OFFLINE' : '未接続')}
+                  </span>
+                  <button
+                    onClick={handleRecheckLocalEdge}
+                    disabled={localEdgeHealth === 'checking'}
+                    className="px-1.5 py-0.5 text-[9px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:bg-[var(--border-color)] hover:text-[var(--text-color-highlight)] rounded-sm transition-colors disabled:opacity-40 cursor-pointer"
+                    title={language === 'EN' ? 'Recheck http://127.0.0.1:5055/health' : 'http://127.0.0.1:5055/health の疎通を再確認'}
+                  >
+                    {language === 'EN' ? 'RECHECK' : '再確認'}
+                  </button>
+                </div>
+              </div>
+              {localEdgeError && (
+                <div className="mt-1.5 text-[9px] text-red-400 normal-case tracking-normal leading-snug">
+                  {localEdgeError}
+                </div>
+              )}
+            </div>
+
+            {/* Play / Pause / Stop */}
+            <div className="flex gap-2 mb-4">
+              <button
+                onClick={!ttsIsPlaying ? ttsPlayFromTop : (ttsIsPaused ? ttsResume : ttsPause)}
+                disabled={!output}
+                title={
+                  !ttsIsPlaying
+                    ? (language === 'EN' ? 'Read from top' : '先頭から読み上げ')
+                    : ttsIsPaused
+                    ? (language === 'EN' ? 'Resume (Space)' : '読み上げ再開 (Space)')
+                    : (language === 'EN' ? 'Pause (Space)' : '一時停止 (Space)')
+                }
+                className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer"
+              >
+                {!ttsIsPlaying ? (
+                  <><span>▶</span><span>{language === 'EN' ? 'PLAY' : '再生'}</span></>
+                ) : ttsIsPaused ? (
+                  <><span>▶</span><span>{language === 'EN' ? 'RESUME' : '再開'}</span></>
+                ) : (
+                  <><span>⏸</span><span>{language === 'EN' ? 'PAUSE' : '一時停止'}</span></>
+                )}
+              </button>
+              <button
+                onClick={ttsStop}
+                disabled={!ttsIsPlaying}
+                title={language === "EN" ? "Stop" : "停止"}
+                className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <span>⏹</span><span>{language === 'EN' ? 'STOP' : '停止'}</span>
+              </button>
+            </div>
+
+            {/* Speed */}
+            <div className="mb-4">
+              <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
+                <span>{language === 'EN' ? 'SPEED' : '速度 (SPEED)'}</span>
+                <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
+                  {formatRateLabel(ttsRate)}x
+                  {isLocalEdgeVoiceURI(ttsVoiceURI) && (
+                    <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
+                      ({formatEdgeTtsRate(ttsRate)})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <input
+                type="range"
+                value={ttsRate}
+                onChange={(e) => handleRateChange(Number(e.target.value))}
+                min={0.5}
+                max={4.0}
+                step={0.05}
+                className="w-full industrial-slider"
+              />
+            </div>
+
+            {/* Volume */}
+            <div className="mb-4">
+              <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
+                <span>{language === 'EN' ? 'VOLUME' : '音量 (VOL)'}</span>
+                <span className="text-[var(--text-color-highlight)] font-mono font-semibold">{Math.round(ttsVolume * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                value={ttsVolume}
+                onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                min={0.0}
+                max={1.0}
+                step={0.05}
+                className="w-full industrial-slider"
+              />
+            </div>
+
+            {/* Pitch */}
+            <div className="mb-4">
+              <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
+                <span>{language === 'EN' ? 'PITCH' : '音程 (PITCH)'}</span>
+                <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
+                  {ttsPitch.toFixed(1)}
+                  {isLocalEdgeVoiceURI(ttsVoiceURI) && (
+                    <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
+                      ({formatEdgeTtsPitch(ttsPitch)})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <input
+                type="range"
+                value={ttsPitch}
+                onChange={(e) => handlePitchChange(Number(e.target.value))}
+                min={0.5}
+                max={2.0}
+                step={0.1}
+                className="w-full industrial-slider"
+              />
+            </div>
+
+            {/* Voice */}
+            <div className="mb-1">
+              <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">{language === 'EN' ? 'VOICE' : 'ボイス (VOICE)'}</div>
+              <select
+                value={ttsVoiceURI}
+                onChange={(e) => handleVoiceChange(e.target.value)}
+                className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)] normal-case tracking-normal cursor-pointer"
+              >
+                {unifiedVoiceOptions.map((opt) => (
+                  <option key={opt.voiceURI} value={opt.voiceURI}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Reset buttons: Selected voice / All voices */}
+            <div className="mt-4 pt-3 border-t border-[var(--border-color)] flex flex-col gap-1.5">
+              <button
+                onClick={handleResetSelectedVoiceProfile}
+                title={language === 'EN' ? 'Reset selected voice to default' : '選択中ボイスの速度・音程・音量を初期設定に戻す'}
+                className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
+              >
+                <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'single' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
+                <span className="truncate">
+                  {resetStatus === 'single'
+                    ? (language === 'EN' ? 'RESET DONE!' : '初期設定に戻しました')
+                    : (language === 'EN'
+                        ? `RESET ${getVoiceShortLabel(ttsVoiceURI, true)}`
+                        : `${getVoiceShortLabel(ttsVoiceURI, false)}を初期設定`)}
+                </span>
+              </button>
+              <button
+                onClick={handleResetAllVoiceProfiles}
+                title={language === 'EN' ? 'Reset all voices to default presets' : '全ボイスを初期設定に戻す'}
+                className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
+              >
+                <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'all' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
+                <span>
+                  {resetStatus === 'all'
+                    ? (language === 'EN' ? 'ALL RESET DONE!' : '全ボイスを初期設定に戻しました')
+                    : (language === 'EN' ? 'RESET ALL VOICES' : '全ボイス初期設定')}
+                </span>
+              </button>
+            </div>
+
+            {output && (
+              <div className="mt-3 text-[8px] text-[var(--text-color-dim)] text-center leading-tight">
+                {language === 'EN' ? 'Click paragraph to play' : '※段落をクリックで'}
+                <br />{language === 'EN' ? '' : 'その箇所から読み上げ'}
+              </div>
+            )}
+          </>
+        );
+        break;
+
+      case 'PROVIDER':
+        body = (
+          <>
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-[var(--text-color-dim)] font-bold text-[11px] flex items-center gap-1 min-w-0">
+                {renderSidebarGrip(moduleId)}
+                <span className="truncate">{language === 'EN' ? `${num} PROVIDER & KEY` : `${num} プロバイダ & APIキー`}</span>
+              </div>
+            </div>
+            <div className="flex gap-1 mb-2">
+              {(['GEMINI', 'GROQ'] as Provider[]).map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setProvider(p)}
+                  className={`flex-1 py-1 text-center font-bold border transition-colors rounded-sm text-[10px] ${
+                    provider === p
+                      ? 'bg-[var(--active-btn-subtle-bg,var(--active-btn-bg))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
+                      : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            {provider === 'GEMINI' ? (
+              <input
+                type="text"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="Gemini API Key (AIzaSy...)"
+                autoComplete="off"
+                spellCheck="false"
+                data-1p-ignore
+                style={{ WebkitTextSecurity: 'disc' } as any}
+                className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)]"
+              />
+            ) : (
+              <input
+                type="text"
+                value={groqApiKey}
+                onChange={(e) => setGroqApiKey(e.target.value)}
+                placeholder="Groq API Key (gsk_...)"
+                autoComplete="off"
+                spellCheck="false"
+                data-1p-ignore
+                style={{ WebkitTextSecurity: 'disc' } as any}
+                className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)]"
+              />
+            )}
+          </>
+        );
+        break;
+
+      case 'FONT':
+        body = (
+          <>
+            <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px] flex items-center gap-1">
+              {renderSidebarGrip(moduleId)}
+              <span className="truncate">{language === 'EN' ? `${num} FONT FAMILY` : `${num} フォント設定 (FONT)`}</span>
+            </div>
+
+            {/* Editor / Buffer font */}
+            <div className="mb-3">
+              <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">{language === 'EN' ? 'EDITOR / BUFFER' : 'エディター・本文 (EDITOR / BUFFER)'}</div>
+              <select
+                value={editorFont}
+                onChange={(e) => setEditorFont(e.target.value as FontFamilyKey)}
+                className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] font-bold outline-none focus:border-[var(--text-color-dim)] tracking-wider cursor-pointer"
+              >
+                {(['MEIRYO', 'MS_GOTHIC', 'SYSTEM_UI', 'YU_GOTHIC_UI', 'CONSOLAS', 'JETBRAINS_MONO', 'MS_MINCHO'] as FontFamilyKey[]).map((fKey) => (
+                  <option key={fKey} value={fKey} className="bg-[var(--bg-color-card)] text-[var(--text-color-highlight)]">
+                    {FONT_FAMILY_MAP[fKey].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Interface / UI font */}
+            <div>
+              <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">{language === 'EN' ? 'INTERFACE / UI' : 'インターフェース文字 (INTERFACE / UI)'}</div>
+              <select
+                value={uiFont}
+                onChange={(e) => setUiFont(e.target.value as FontFamilyKey)}
+                className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] font-bold outline-none focus:border-[var(--text-color-dim)] tracking-wider cursor-pointer"
+              >
+                {(['MEIRYO', 'MS_GOTHIC', 'SYSTEM_UI', 'YU_GOTHIC_UI', 'CONSOLAS', 'JETBRAINS_MONO', 'MS_MINCHO'] as FontFamilyKey[]).map((fKey) => (
+                  <option key={fKey} value={fKey} className="bg-[var(--bg-color-card)] text-[var(--text-color-highlight)]">
+                    {FONT_FAMILY_MAP[fKey].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        );
+        break;
+
+      case 'HISTORY':
+        extraCardClass = 'p-2.5 flex-1 flex flex-col min-h-[260px]';
+        body = (
+          <>
+            <div className="flex items-center justify-between gap-1.5 mb-2 shrink-0">
+              <div className="text-[var(--text-color-dim)] font-bold text-[11px] flex items-center gap-1 min-w-0">
+                {renderSidebarGrip(moduleId)}
+                <span className="truncate">{language === 'EN' ? `${num} HISTORY (${history.length})` : `${num} 履歴 (${history.length})`}</span>
+              </div>
+              <button
+                onClick={() => {
+                  setIsHistorySelectMode((prev) => {
+                    if (prev) {
+                      setSelectedHistoryIds(new Set());
+                      setLastHistoryClickedId(null);
+                    }
+                    return !prev;
+                  });
+                }}
+                title={language === 'EN' ? 'Toggle multi-select checkboxes' : 'チェックボックス選択モードの切替'}
+                className={`px-2 py-0.5 text-[10px] font-bold border rounded-sm flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+                  isHistorySelectMode
+                    ? 'bg-[var(--active-btn-subtle-bg,var(--active-btn-bg))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))]'
+                    : 'border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)]'
+                }`}
+              >
+                <ListChecks size={11} />
+                <span>
+                  {isHistorySelectMode
+                    ? language === 'EN'
+                      ? 'DONE'
+                      : '解除'
+                    : language === 'EN'
+                    ? 'SELECT'
+                    : '選択'}
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 mb-2 shrink-0">
+              <button
+                onClick={() => setIsHistoryManagerOpen(true)}
+                title={language === 'EN' ? 'Open full history manager & editor' : '履歴の一覧管理・編集画面を開く'}
+                className="px-2 py-1 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] rounded-sm flex items-center justify-center gap-1 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal size={11} />
+                <span className="truncate">{language === 'EN' ? 'MANAGE' : '管理・編集'}</span>
+              </button>
+              <button
+                onClick={handleOpenCompareImport}
+                title={language === 'EN' ? 'Compare & Import past archive JSON' : '過去のアーカイブ履歴を読み込んで比較インポート'}
+                className="px-2 py-1 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] rounded-sm flex items-center justify-center gap-1 transition-colors cursor-pointer"
+              >
+                <GitCompareArrows size={11} />
+                <span className="truncate">{language === 'EN' ? 'COMPARE' : '比較読込'}</span>
+              </button>
+            </div>
+
+            {isHistorySelectMode && (
+              <div className="mb-2 p-1.5 border border-[var(--border-color-highlight)] bg-[var(--bg-color-base)] rounded-sm flex flex-col gap-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-1 text-[10px]">
+                  <span className="font-mono font-bold text-[var(--text-color-highlight)]">
+                    {language === 'EN' ? `SEL: ${selectedHistoryIds.size}/${history.length}` : `選択: ${selectedHistoryIds.size}/${history.length}`}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => setSelectedHistoryIds(new Set(history.map((h) => h.id)))}
+                      disabled={history.length === 0}
+                      className="px-1.5 py-0.5 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-40 rounded-sm cursor-pointer"
+                    >
+                      {language === 'EN' ? 'ALL' : '全選択'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setSelectedHistoryIds(new Set());
+                        setLastHistoryClickedId(null);
+                      }}
+                      disabled={selectedHistoryIds.size === 0}
+                      className="px-1.5 py-0.5 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-40 rounded-sm cursor-pointer"
+                    >
+                      {language === 'EN' ? 'CANCEL' : 'キャンセル'}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  <button
+                    onClick={() => handleMoveHistoryItems(selectedHistoryIds, 'TOP')}
+                    disabled={selectedHistoryIds.size === 0}
+                    title={language === 'EN' ? 'Move to top' : '一番上へ'}
+                    className="py-1 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-35 rounded-sm flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronsUp size={12} />
+                  </button>
+                  <button
+                    onClick={() => handleMoveHistoryItems(selectedHistoryIds, 'UP')}
+                    disabled={selectedHistoryIds.size === 0}
+                    title={language === 'EN' ? 'Move up' : '上へ'}
+                    className="py-1 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-35 rounded-sm flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowUp size={12} />
+                  </button>
+                  <button
+                    onClick={() => handleMoveHistoryItems(selectedHistoryIds, 'DOWN')}
+                    disabled={selectedHistoryIds.size === 0}
+                    title={language === 'EN' ? 'Move down' : '下へ'}
+                    className="py-1 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-35 rounded-sm flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowDown size={12} />
+                  </button>
+                  <button
+                    onClick={() => handleMoveHistoryItems(selectedHistoryIds, 'BOTTOM')}
+                    disabled={selectedHistoryIds.size === 0}
+                    title={language === 'EN' ? 'Move to bottom' : '一番下へ'}
+                    className="py-1 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] disabled:opacity-35 rounded-sm flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronsDown size={12} />
+                  </button>
+                  <button
+                    onClick={() => handleDeleteHistoryItems(selectedHistoryIds)}
+                    disabled={selectedHistoryIds.size === 0}
+                    title={language === 'EN' ? 'Delete selected' : '選択した履歴を削除'}
+                    className="py-1 border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-dim)] hover:text-red-500 hover:border-red-500/60 disabled:opacity-35 rounded-sm flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 overflow-y-auto flex-1 min-h-0 pr-1">
+              {history.length === 0 ? (
+                <div className="py-8 text-center border border-dashed border-[var(--border-color)] text-[var(--text-color-dim)] text-[8px]">
+                  EMPTY_RECORD
+                </div>
+              ) : (
+                history.map((item) => {
+                  const isSelected = selectedHistoryIds.has(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`border transition-colors group rounded-sm flex items-stretch shrink-0 ${
+                        isHistorySelectMode && isSelected
+                          ? 'border-[var(--border-color-highlight)] bg-[var(--bg-color-panel)]'
+                          : 'border-[var(--border-color)] bg-transparent hover:bg-[var(--border-color)]'
+                      }`}
+                    >
+                      {isHistorySelectMode ? (
+                        <button
+                          onClick={(e) => handleToggleHistorySelect(item.id, e.shiftKey)}
+                          className="flex-1 p-2.5 text-left overflow-hidden cursor-pointer flex items-center gap-2.5"
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 transition-colors ${
+                              isSelected
+                                ? 'bg-[var(--active-btn-bg,var(--border-color-highlight))] border-[var(--border-color-highlight)] text-[var(--active-text-color,#ffffff)]'
+                                : 'bg-[var(--bg-color-base)] border-[var(--border-color-highlight)]'
+                            }`}
+                          >
+                            {isSelected && <Check size={11} />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[var(--accent-color)] mb-0.5 text-[9px] font-mono font-semibold">{item.timestamp}</div>
+                            <div className="text-[var(--text-color-base)] group-hover:text-[var(--text-color-highlight)] truncate text-sm font-bold tracking-tight normal-case">{item.keyword}</div>
+                          </div>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => loadHistory(item)}
+                            className="flex-1 p-2.5 sm:p-3 text-left overflow-hidden cursor-pointer"
+                          >
+                            <div className="text-[var(--accent-color)] mb-1 text-[9px] font-mono font-semibold">{item.timestamp}</div>
+                            <div className="text-[var(--text-color-base)] group-hover:text-[var(--text-color-highlight)] truncate text-sm font-bold tracking-tight normal-case">{item.keyword}</div>
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setHistory((prev) => prev.filter((h) => h.id !== item.id));
+                              setSelectedHistoryIds((prev) => {
+                                if (!prev.has(item.id)) return prev;
+                                const next = new Set(prev);
+                                next.delete(item.id);
+                                return next;
+                              });
+                            }}
+                            className="px-3 text-[var(--text-color-dim)] hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center border-l border-transparent group-hover:border-[var(--border-color)] cursor-pointer"
+                            title={language === 'EN' ? 'Delete' : '削除'}
+                          >
+                            <X size={14} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {history.length > 0 && (
+              <div className="shrink-0 pt-2 mt-2 border-t border-[var(--border-color)] flex items-center justify-between gap-2">
+                <button
+                  onClick={() => {
+                    setHistory([]);
+                    setSelectedHistoryIds(new Set());
+                    setLastHistoryClickedId(null);
+                  }}
+                  className="w-full text-xs text-[var(--text-color-dim)] hover:text-[var(--text-color-base)] py-1.5 px-2 border border-transparent hover:border-[var(--border-color)] rounded-sm transition-colors cursor-pointer"
+                >
+                  {language === 'EN' ? 'CLEAR HISTORY' : '履歴をクリア'}
+                </button>
+              </div>
+            )}
+          </>
+        );
+        break;
+
+      case 'TXT_LOC':
+        body = (
+          <>
+            <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px] flex justify-between items-center gap-1">
+              <div className="flex items-center gap-1 min-w-0">
+                {renderSidebarGrip(moduleId)}
+                <span className="truncate">{language === 'EN' ? `${num} TXT SAVE LOCATION` : `${num} テキスト保存先 (TXT)`}</span>
+              </div>
+              {driveDirName !== '未設定' && driveDirName !== 'Not Set' && (
+                <button onClick={handleResetDrive} className="text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer shrink-0">
+                  {language === 'EN' ? 'CLEAR' : '解除'}
+                </button>
+              )}
+            </div>
+            <div className="text-[11px] text-[var(--text-color-base)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center">
+              {driveDirName}
+            </div>
+          </>
+        );
+        break;
+
+      case 'ARCHIVE_LOC':
+        body = (
+          <>
+            <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[10px] flex justify-between items-center gap-1">
+              <div className="flex items-center gap-1 min-w-0">
+                {renderSidebarGrip(moduleId)}
+                <span className="truncate">{language === 'EN' ? `${num} ARCHIVE LOCATION` : `${num} 履歴保存先 (JSON)`}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={handleSelectArchiveDir}
+                  className="px-1.5 py-0.5 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-highlight)] hover:border-[var(--border-color-highlight)] rounded-sm flex items-center gap-1 cursor-pointer"
+                  title={language === 'EN' ? 'Specify folder for history archive' : '履歴保存(JSON)の保存先フォルダを指定'}
+                >
+                  <FolderOpen size={11} />
+                  <span>{language === 'EN' ? 'SET' : '場所指定'}</span>
+                </button>
+                {archiveDirName !== '未設定' && archiveDirName !== 'Not Set' && (
+                  <button
+                    onClick={handleResetArchiveDir}
+                    className="text-[10px] text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer"
+                  >
+                    {language === 'EN' ? 'CLEAR' : '解除'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div
+              className="text-[11px] text-[var(--text-color-highlight)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center font-mono normal-case"
+              title={archiveDirName}
+            >
+              {archiveDirName}
+            </div>
+            {archiveDirNotice && (
+              <div className="mt-2 text-[10px] text-amber-400 leading-snug normal-case tracking-normal border border-amber-700/40 bg-[var(--bg-color-base)] p-1.5 rounded-sm">
+                {archiveDirNotice}
+              </div>
+            )}
+          </>
+        );
+        break;
+    }
+
+    return (
+      <div
+        key={moduleId}
+        draggable={dragReadyModuleId === moduleId}
+        onDragStart={(e) => {
+          if (dragReadyModuleId !== moduleId) {
+            e.preventDefault();
+            return;
+          }
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', moduleId);
+          setDraggedModuleId(moduleId);
+        }}
+        onDragOver={(e) => {
+          if (!draggedModuleId || draggedModuleId === moduleId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          setDropIndicator({ side, targetId: moduleId, position: pos });
+        }}
+        onDrop={(e) => {
+          if (!draggedModuleId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          moveSidebarModule(draggedModuleId, side, moduleId, pos);
+        }}
+        onDragEnd={() => {
+          setDraggedModuleId(null);
+          setDragReadyModuleId(null);
+          setDropIndicator(null);
+        }}
+        className={`relative border border-[var(--border-color)] bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300 ${extraCardClass} ${
+          isDraggingThis ? 'opacity-40 border-dashed border-[var(--border-color-highlight)]' : ''
+        }`}
+      >
+        {showDropBefore && (
+          <div className="absolute -top-[7px] left-0 right-0 h-[2px] bg-[var(--accent-color)] pointer-events-none z-30" />
+        )}
+        {showDropAfter && (
+          <div className="absolute -bottom-[7px] left-0 right-0 h-[2px] bg-[var(--accent-color)] pointer-events-none z-30" />
+        )}
+        {body}
+      </div>
+    );
+  };
+
+  const renderSidebarColumn = (side: SidebarSide, widthPx: number) => {
+    const items = side === 'left' ? sidebarLayout.left : sidebarLayout.right;
+    const isDropTargetBottom =
+      draggedModuleId !== null && dropIndicator?.side === side && dropIndicator?.targetId === null;
+
+    return (
+      <div
+        style={{ width: `${widthPx}px` }}
+        onDragOver={(e) => {
+          if (!draggedModuleId) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDropIndicator({ side, targetId: null, position: 'after' });
+        }}
+        onDrop={(e) => {
+          if (!draggedModuleId) return;
+          e.preventDefault();
+          moveSidebarModule(draggedModuleId, side, null, 'after');
+        }}
+        className="p-3 flex-1 overflow-y-auto custom-scrollbar h-full flex flex-col gap-3"
+      >
+        {items.map((id) => renderSidebarModule(id, side))}
+        {(items.length === 0 || draggedModuleId !== null) && (
+          <div
+            className={`border border-dashed rounded-sm p-3 text-center text-[10px] font-bold transition-colors ${
+              isDropTargetBottom
+                ? 'border-[var(--accent-color)] text-[var(--text-color-highlight)] bg-[var(--bg-color-card)]'
+                : 'border-[var(--border-color)] text-[var(--text-color-dim)]'
+            }`}
+          >
+            {language === 'EN' ? 'DROP MODULE HERE' : 'ここにドロップ'}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div 
       style={{ fontFamily: FONT_FAMILY_MAP[uiFont]?.fontStack }}
@@ -1762,7 +2795,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
     >
       
       {/* HEADER */}
-      <header className="h-14 border-b border-[var(--border-color)] bg-[var(--bg-color-panel)] flex items-center justify-between pl-2.5 sm:pl-3 pr-3 sm:pr-4 shrink-0 transition-colors duration-300 relative z-20">
+      <header className="h-14 border-b border-[var(--border-color)] bg-[var(--bg-color-panel)] flex items-center justify-between pl-2.5 sm:pl-3 pr-3 sm:pr-4 shrink-0 transition-colors duration-300 relative z-40">
         <div className="flex items-center gap-3 sm:gap-5 flex-1 min-w-0">
           <div className={`flex items-center gap-2.5 font-extrabold text-xs sm:text-sm tracking-[0.2em] shrink-0 ${theme === 'LIGHT' || theme === 'MONO' || theme === 'GRAY' ? 'text-black' : theme === 'PAPER' ? 'text-[var(--text-color-highlight)]' : 'text-white'}`}>
             <img
@@ -1826,6 +2859,72 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
               </button>
             </div>
 
+            {/* HEADER THEME SWITCHER (Cycle Toggle + Dropdown) */}
+            <div ref={themeMenuRef} className="relative shrink-0">
+              <div className="flex items-stretch border border-[var(--border-color)] bg-[var(--bg-color-card)] rounded-sm h-[30px] divide-x divide-[var(--border-color)]">
+                <button
+                  onClick={handleCycleTheme}
+                  title={language === 'EN' ? 'Click to cycle theme in order' : 'クリックでテーマを順番に切替'}
+                  className="px-2.5 h-full flex items-center gap-1.5 text-[10px] font-bold text-[var(--text-color-highlight)] hover:bg-[var(--border-color)] transition-colors cursor-pointer"
+                >
+                  <span className={`w-2.5 h-2.5 rounded-[1px] shrink-0 border ${currentThemeOption.swatchClass}`} />
+                  <span className="tracking-wider">{currentThemeOption.id}</span>
+                </button>
+                <button
+                  onClick={() => setIsThemeMenuOpen((prev) => !prev)}
+                  title={language === 'EN' ? 'Open theme list' : 'テーマ一覧を開く'}
+                  aria-expanded={isThemeMenuOpen}
+                  aria-haspopup="menu"
+                  className={`px-1.5 h-full flex items-center justify-center text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)] hover:bg-[var(--border-color)] transition-colors cursor-pointer ${
+                    isThemeMenuOpen ? 'bg-[var(--border-color)] text-[var(--text-color-highlight)]' : ''
+                  }`}
+                >
+                  <ChevronDown size={12} />
+                </button>
+              </div>
+
+              {isThemeMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-[calc(100%+4px)] w-52 border border-[var(--border-color-highlight)] bg-[var(--bg-color-card)] shadow-2xl rounded-sm overflow-hidden z-50 normal-case tracking-normal"
+                >
+                  <div className="px-3 py-2 border-b border-[var(--border-color)] bg-[var(--bg-color-panel)] flex items-center gap-1.5 text-[10px] font-bold tracking-widest uppercase text-[var(--text-color-dim)]">
+                    <Palette size={11} className="shrink-0" />
+                    <span>THEME SWITCH</span>
+                  </div>
+                  <div className="py-1 flex flex-col">
+                    {THEME_OPTIONS.map((opt) => {
+                      const isActive = theme === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          role="menuitem"
+                          onClick={() => {
+                            setTheme(opt.id);
+                            setIsThemeMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[var(--border-color)] text-[var(--text-color-highlight)] font-bold'
+                              : 'text-[var(--text-color-base)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`w-2.5 h-2.5 rounded-[1px] shrink-0 border ${opt.swatchClass}`} />
+                            <span className="font-bold tracking-wider uppercase">{opt.id}</span>
+                            <span className="text-[10px] text-[var(--text-color-dim)] truncate">
+                              {language === 'EN' ? opt.enLabel : opt.jpLabel}
+                            </span>
+                          </div>
+                          {isActive && <Check size={12} className="text-[var(--text-color-highlight)] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button 
               onClick={toggleFullscreen}
               className="hidden sm:flex items-center justify-center border border-[var(--border-color)] bg-[var(--bg-color-card)] hover:bg-[var(--border-color)] text-[var(--text-color-dim)] hover:text-[var(--text-color-highlight)] w-[30px] h-[30px] rounded-sm transition-colors shrink-0"
@@ -1870,241 +2969,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
             isResizingLeft ? '' : 'transition-[width] duration-200 ease-in-out'
           } md:relative absolute z-10 h-full`}
         >
-          <div style={{ width: `${leftSidebarWidth}px` }} className="p-3 flex-1 overflow-y-auto custom-scrollbar h-full">
-            
-            <div className="mb-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-              <div className="mb-2">
-                <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-2 text-[11px]">
-                  <span>{language === 'EN' ? '01 DENSITY' : '01 密度 (DENSITY)'}</span>
-                  <span className="text-[var(--text-color-highlight)]">{density}</span>
-                </div>
-                <input 
-                  type="range" 
-                  value={density}
-                  onChange={(e) => setDensity(Number(e.target.value))}
-                  min={1} 
-                  max={100} 
-                  className="w-full industrial-slider" 
-                />
-              </div>
-            </div>
-
-            <div className="border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm mb-4 transition-colors duration-300">
-              <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px]">{language === 'EN' ? '02 ENGINE' : '02 エンジン (ENGINE)'}</div>
-              <div className="flex flex-col gap-1">
-                {(['BALANCED', 'DEEP_RESEARCH', 'QUICK'] as EngineType[]).map((e) => (
-                  <button 
-                    key={e}
-                    onClick={() => setEngine(e)}
-                    className={`py-1 px-2 text-left font-bold border transition-colors rounded-sm text-[11px] ${
-                      engine === e 
-                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm' 
-                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
-                    }`}
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm mb-4 transition-colors duration-300">
-              <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px]">{language === 'EN' ? '03 FORMAT' : '03 形式 (FORMAT)'}</div>
-              <div className="flex flex-col gap-1">
-                {(['STANDARD', 'RAW_JSON', 'MINIMAL'] as OutputFormat[]).map((f) => (
-                  <button 
-                    key={f}
-                    onClick={() => setOutputFormat(f)}
-                    className={`py-1 px-2 text-left font-bold border transition-colors rounded-sm text-[11px] ${
-                      outputFormat === f 
-                        ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm' 
-                        : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* TTS PANEL - full controls in sidebar */}
-            <div className="border border-[var(--border-color)] p-3.5 bg-[var(--bg-color-card)] rounded-sm mt-4 transition-colors duration-300">
-              <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px] flex items-center gap-1.5">
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-all ${ ttsIsPlaying ? 'bg-[var(--accent-color)] animate-pulse' : 'bg-[var(--border-color-highlight)]'}`}></span>
-                <span>{language === 'EN' ? '09 VOICE (TTS)' : '09 音声 (TTS)'}</span>
-              </div>
-
-              {/* Local Edge-TTS (127.0.0.1:5055) Health Status & Recheck */}
-              <div className="mb-3.5 p-2 bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm">
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        localEdgeHealth === 'online'
-                          ? 'bg-emerald-500'
-                          : localEdgeHealth === 'checking'
-                          ? 'bg-yellow-500 animate-pulse'
-                          : 'bg-[var(--text-color-dim)]'
-                      }`}
-                    />
-                    <span className="text-[10px] font-bold text-[var(--text-color-dim)] truncate normal-case tracking-normal">
-                      Edge-TTS 5055
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className={`text-[10px] font-mono font-bold ${
-                      localEdgeHealth === 'online'
-                        ? 'text-[var(--text-color-highlight)]'
-                        : 'text-[var(--text-color-dim)]'
-                    }`}>
-                      {localEdgeHealth === 'online'
-                        ? (language === 'EN' ? 'ONLINE' : '接続中')
-                        : localEdgeHealth === 'checking'
-                        ? (language === 'EN' ? 'CHECK...' : '確認中...')
-                        : (language === 'EN' ? 'OFFLINE' : '未接続')}
-                    </span>
-                    <button
-                      onClick={handleRecheckLocalEdge}
-                      disabled={localEdgeHealth === 'checking'}
-                      className="px-1.5 py-0.5 text-[9px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-card)] text-[var(--text-color-base)] hover:bg-[var(--border-color)] hover:text-[var(--text-color-highlight)] rounded-sm transition-colors disabled:opacity-40 cursor-pointer"
-                      title={language === 'EN' ? 'Recheck http://127.0.0.1:5055/health' : 'http://127.0.0.1:5055/health の疎通を再確認'}
-                    >
-                      {language === 'EN' ? 'RECHECK' : '再確認'}
-                    </button>
-                  </div>
-                </div>
-                {localEdgeError && (
-                  <div className="mt-1.5 text-[9px] text-red-400 normal-case tracking-normal leading-snug">
-                    {localEdgeError}
-                  </div>
-                )}
-              </div>
-
-              {/* Play / Pause / Stop */}
-              <div className="flex gap-2 mb-4">
-                <button
-                  onClick={!ttsIsPlaying ? ttsPlayFromTop : (ttsIsPaused ? ttsResume : ttsPause)}
-                  disabled={!output}
-                  title={
-                    !ttsIsPlaying
-                      ? (language === 'EN' ? 'Read from top' : '先頭から読み上げ')
-                      : ttsIsPaused
-                      ? (language === 'EN' ? 'Resume (Space)' : '読み上げ再開 (Space)')
-                      : (language === 'EN' ? 'Pause (Space)' : '一時停止 (Space)')
-                  }
-                  className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  {!ttsIsPlaying ? (
-                    <><span>▶</span><span>{language === 'EN' ? 'PLAY' : '再生'}</span></>
-                  ) : ttsIsPaused ? (
-                    <><span>▶</span><span>{language === 'EN' ? 'RESUME' : '再開'}</span></>
-                  ) : (
-                    <><span>⏸</span><span>{language === 'EN' ? 'PAUSE' : '一時停止'}</span></>
-                  )}
-                </button>
-                <button onClick={ttsStop} disabled={!ttsIsPlaying} title={language === "EN" ? "Stop" : "停止"}
-                  className="flex-1 py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[11px] bg-transparent border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-highlight))] disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1 cursor-pointer">
-                  <span>⏹</span><span>{language === 'EN' ? 'STOP' : '停止'}</span>
-                </button>
-              </div>
-
-              {/* Speed */}
-              <div className="mb-4">
-                <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
-                  <span>{language === 'EN' ? 'SPEED' : '速度 (SPEED)'}</span>
-                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
-                    {formatRateLabel(ttsRate)}x
-                    {isLocalEdgeVoiceURI(ttsVoiceURI) && (
-                      <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
-                        ({formatEdgeTtsRate(ttsRate)})
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <input type="range" value={ttsRate} onChange={(e) => handleRateChange(Number(e.target.value))}
-                  min={0.5} max={4.0} step={0.05}
-                  className="w-full industrial-slider" />
-              </div>
-
-              {/* Volume */}
-              <div className="mb-4">
-                <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
-                  <span>{language === 'EN' ? 'VOLUME' : '音量 (VOL)'}</span>
-                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">{Math.round(ttsVolume * 100)}%</span>
-                </div>
-                <input type="range" value={ttsVolume} onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                  min={0.0} max={1.0} step={0.05}
-                  className="w-full industrial-slider" />
-              </div>
-
-              {/* Pitch */}
-              <div className="mb-4">
-                <div className="flex justify-between text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">
-                  <span>{language === 'EN' ? 'PITCH' : '音程 (PITCH)'}</span>
-                  <span className="text-[var(--text-color-highlight)] font-mono font-semibold">
-                    {ttsPitch.toFixed(1)}
-                    {isLocalEdgeVoiceURI(ttsVoiceURI) && (
-                      <span className="ml-1 text-[9px] text-[var(--text-color-dim)] font-normal">
-                        ({formatEdgeTtsPitch(ttsPitch)})
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <input type="range" value={ttsPitch} onChange={(e) => handlePitchChange(Number(e.target.value))}
-                  min={0.5} max={2.0} step={0.1}
-                  className="w-full industrial-slider" />
-              </div>
-
-              {/* Voice */}
-              <div className="mb-1">
-                <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[11px]">{language === 'EN' ? 'VOICE' : 'ボイス (VOICE)'}</div>
-                <select value={ttsVoiceURI} onChange={(e) => handleVoiceChange(e.target.value)}
-                  className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)] normal-case tracking-normal cursor-pointer">
-                  {unifiedVoiceOptions.map(opt => (
-                    <option key={opt.voiceURI} value={opt.voiceURI}>{opt.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Reset buttons: Selected voice / All voices */}
-              <div className="mt-4 pt-3 border-t border-[var(--border-color)] flex flex-col gap-1.5">
-                <button
-                  onClick={handleResetSelectedVoiceProfile}
-                  title={language === 'EN' ? 'Reset selected voice to default' : '選択中ボイスの速度・音程・音量を初期設定に戻す'}
-                  className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
-                >
-                  <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'single' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
-                  <span className="truncate">
-                    {resetStatus === 'single'
-                      ? (language === 'EN' ? 'RESET DONE!' : '初期設定に戻しました')
-                      : (language === 'EN'
-                          ? `RESET ${getVoiceShortLabel(ttsVoiceURI, true)}`
-                          : `${getVoiceShortLabel(ttsVoiceURI, false)}を初期設定`)}
-                  </span>
-                </button>
-                <button
-                  onClick={handleResetAllVoiceProfiles}
-                  title={language === 'EN' ? 'Reset all voices to default presets' : '全ボイスを初期設定に戻す'}
-                  className="w-full py-1.5 px-2 text-center font-bold border transition-colors rounded-sm text-[10px] bg-[var(--bg-color-base)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--bg-color-panel)] hover:text-[var(--text-color-highlight)] flex items-center justify-center gap-1.5 cursor-pointer normal-case tracking-normal"
-                >
-                  <RotateCcw size={10} className={`shrink-0 ${resetStatus === 'all' ? 'text-[var(--accent-color)] animate-spin' : ''}`} />
-                  <span>
-                    {resetStatus === 'all'
-                      ? (language === 'EN' ? 'ALL RESET DONE!' : '全ボイスを初期設定に戻しました')
-                      : (language === 'EN' ? 'RESET ALL VOICES' : '全ボイス初期設定')}
-                  </span>
-                </button>
-              </div>
-
-              {output && (
-                <div className="mt-3 text-[8px] text-[var(--text-color-dim)] text-center leading-tight">
-                  {language === 'EN' ? 'Click paragraph to play' : '※段落をクリックで'}
-                  <br/>{language === 'EN' ? '' : 'その箇所から読み上げ'}
-                </div>
-              )}
-            </div>
-
-          </div>
+          {renderSidebarColumn('left', leftSidebarWidth)}
         </aside>
         
         {/* LEFT RESIZE HANDLE */}
@@ -2448,203 +3313,7 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
             isSidebarsCollapsed ? 'border-none' : 'border-l border-[var(--border-color)]'
           } ${isResizingRight ? '' : 'transition-[width] duration-200 ease-in-out'}`}
         >
-          <div style={{ width: `${rightSidebarWidth}px` }} className="p-3 flex-1 overflow-y-auto custom-scrollbar h-full">
-             <div className="mb-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="flex items-center justify-between mb-2">
-                 <div className="text-[var(--text-color-dim)] font-bold text-[11px]">{language === 'EN' ? '00 PROVIDER & KEY' : '00 プロバイダ & APIキー'}</div>
-               </div>
-               <div className="flex gap-1 mb-2">
-                 {(['GEMINI', 'GROQ'] as Provider[]).map((p) => (
-                   <button
-                     key={p}
-                     onClick={() => setProvider(p)}
-                     className={`flex-1 py-1 text-center font-bold border transition-colors rounded-sm text-[10px] ${
-                       provider === p
-                         ? 'bg-[var(--active-btn-subtle-bg,var(--active-btn-bg))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm'
-                         : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
-                     }`}
-                   >
-                     {p}
-                   </button>
-                 ))}
-               </div>
-               {provider === 'GEMINI' ? (
-                 <input 
-                   type="text"
-                   value={apiKey}
-                   onChange={(e) => setApiKey(e.target.value)}
-                   placeholder="Gemini API Key (AIzaSy...)"
-                   autoComplete="off"
-                   spellCheck="false"
-                   data-1p-ignore
-                   style={{ WebkitTextSecurity: 'disc' } as any}
-                   className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)]"
-                 />
-               ) : (
-                 <input 
-                   type="text"
-                   value={groqApiKey}
-                   onChange={(e) => setGroqApiKey(e.target.value)}
-                   placeholder="Groq API Key (gsk_...)"
-                   autoComplete="off"
-                   spellCheck="false"
-                   data-1p-ignore
-                   style={{ WebkitTextSecurity: 'disc' } as any}
-                   className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1 text-[var(--text-color-highlight)] text-[11px] outline-none focus:border-[var(--text-color-dim)]"
-                 />
-               )}
-             </div>
-
-             <div className="mb-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px]">{language === 'EN' ? '06 THEMES' : '06 テーマ (THEMES)'}</div>
-               <div className="grid grid-cols-4 gap-1">
-                 {(['DARK', 'BLACK', 'MID', 'RED', 'LIGHT', 'PAPER', 'MONO', 'GRAY'] as Theme[]).map((t) => (
-                   <button 
-                     key={t}
-                     onClick={() => setTheme(t)}
-                     className={`py-1 px-0.5 text-center font-bold border transition-colors rounded-sm text-[10px] tracking-normal whitespace-nowrap cursor-pointer ${
-                       theme === t 
-                         ? 'bg-[var(--active-btn-bg,var(--border-color))] border-[var(--border-color-highlight)] text-[var(--active-text-color,var(--text-color-highlight))] shadow-sm' 
-                         : 'bg-[var(--bg-color-card)] border-[var(--border-color)] text-[var(--text-color-dim)] hover:bg-[var(--border-color)] hover:text-[var(--active-text-color,var(--text-color-base))]'
-                     }`}
-                   >
-                     {t}
-                   </button>
-                 ))}
-               </div>
-             </div>
-
-             <div className="mb-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="text-[var(--text-color-dim)] font-bold mb-3 text-[11px]">{language === 'EN' ? ':: 07 FONT FAMILY' : ':: 07 フォント設定 (FONT FAMILY)'}</div>
-               
-               {/* Editor / Buffer font */}
-               <div className="mb-3">
-                 <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">{language === 'EN' ? 'EDITOR / BUFFER' : 'エディター・本文 (EDITOR / BUFFER)'}</div>
-                 <select 
-                   value={editorFont} 
-                   onChange={(e) => setEditorFont(e.target.value as FontFamilyKey)}
-                   className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] font-bold outline-none focus:border-[var(--text-color-dim)] tracking-wider cursor-pointer"
-                 >
-                   {(['MEIRYO', 'MS_GOTHIC', 'SYSTEM_UI', 'YU_GOTHIC_UI', 'CONSOLAS', 'JETBRAINS_MONO', 'MS_MINCHO'] as FontFamilyKey[]).map((fKey) => (
-                     <option key={fKey} value={fKey} className="bg-[var(--bg-color-card)] text-[var(--text-color-highlight)]">
-                       {FONT_FAMILY_MAP[fKey].label}
-                     </option>
-                   ))}
-                 </select>
-               </div>
-
-               {/* Interface / UI font */}
-               <div>
-                 <div className="text-[var(--text-color-dim)] font-bold mb-1.5 text-[10px]">{language === 'EN' ? 'INTERFACE / UI' : 'インターフェース文字 (INTERFACE / UI)'}</div>
-                 <select 
-                   value={uiFont} 
-                   onChange={(e) => setUiFont(e.target.value as FontFamilyKey)}
-                   className="w-full bg-[var(--bg-color-base)] border border-[var(--border-color)] rounded-sm px-2 py-1.5 text-[var(--text-color-highlight)] text-[11px] font-bold outline-none focus:border-[var(--text-color-dim)] tracking-wider cursor-pointer"
-                 >
-                   {(['MEIRYO', 'MS_GOTHIC', 'SYSTEM_UI', 'YU_GOTHIC_UI', 'CONSOLAS', 'JETBRAINS_MONO', 'MS_MINCHO'] as FontFamilyKey[]).map((fKey) => (
-                     <option key={fKey} value={fKey} className="bg-[var(--bg-color-card)] text-[var(--text-color-highlight)]">
-                       {FONT_FAMILY_MAP[fKey].label}
-                     </option>
-                   ))}
-                 </select>
-               </div>
-             </div>
-
-             <div className="border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300 flex-1 flex flex-col h-1/2">
-               <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
-                 <div className="text-[var(--text-color-dim)] font-bold text-[11px]">
-                   {language === 'EN' ? `08 HISTORY (${history.length})` : `08 履歴 (${history.length})`}
-                 </div>
-                 <button
-                   onClick={handleOpenCompareImport}
-                   title={language === 'EN' ? 'Compare & Import past archive JSON' : '過去のアーカイブ履歴を読み込んで比較インポート'}
-                   className="px-2 py-0.5 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-base)] hover:border-[var(--border-color-highlight)] hover:text-[var(--text-color-highlight)] rounded-sm flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                 >
-                   <GitCompareArrows size={11} />
-                   <span>{language === 'EN' ? 'COMPARE' : '比較読込'}</span>
-                 </button>
-               </div>
-               <div className="flex flex-col gap-2 overflow-y-auto flex-1 pr-1">
-                 {history.length === 0 ? (
-                   <div className="py-8 text-center border border-dashed border-[var(--border-color)] text-[var(--text-color-dim)] text-[8px]">
-                     EMPTY_RECORD
-                   </div>
-                 ) : (
-                   history.map((item) => (
-                     <div 
-                       key={item.id}
-                       className="border border-[var(--border-color)] bg-transparent hover:bg-[var(--border-color)] transition-colors group rounded-sm flex items-stretch"
-                     >
-                       <button
-                         onClick={() => loadHistory(item)}
-                         className="flex-1 p-2.5 sm:p-3 text-left overflow-hidden cursor-pointer"
-                       >
-                         <div className="text-[var(--accent-color)] mb-1 text-[9px] font-mono font-semibold">{item.timestamp}</div>
-                         <div className="text-[var(--text-color-base)] group-hover:text-[var(--text-color-highlight)] truncate text-sm font-bold tracking-tight normal-case">{item.keyword}</div>
-                       </button>
-                       <button
-                         onClick={(e) => { e.stopPropagation(); setHistory(prev => prev.filter(h => h.id !== item.id)); }}
-                         className="px-3 text-[var(--text-color-dim)] hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center border-l border-transparent group-hover:border-[var(--border-color)] cursor-pointer"
-                         title={language === 'EN' ? "Delete" : "削除"}
-                       >
-                         <X size={14} />
-                       </button>
-                     </div>
-                   ))
-                 )}
-                 {history.length > 0 && (
-                    <button onClick={() => setHistory([])} className="mt-2 text-xs text-[var(--text-color-dim)] hover:text-[var(--text-color-base)] p-2 border border-transparent hover:border-[var(--border-color)] rounded-sm transition-colors">{language === 'EN' ? 'CLEAR HISTORY' : '履歴をクリア'}</button>
-                 )}
-               </div>
-             </div>
-             
-             <div className="mt-4 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[11px] flex justify-between items-center">
-                 <span>{language === 'EN' ? '09 TXT SAVE LOCATION' : '09 テキスト保存先 (TXT)'}</span>
-                 {driveDirName !== '未設定' && driveDirName !== 'Not Set' && (
-                   <button onClick={handleResetDrive} className="text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer">{language === 'EN' ? 'CLEAR' : '解除'}</button>
-                 )}
-               </div>
-               <div className="text-[11px] text-[var(--text-color-base)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center">
-                 {driveDirName}
-               </div>
-             </div>
-
-             <div className="mt-3 border border-[var(--border-color)] p-2.5 bg-[var(--bg-color-card)] rounded-sm transition-colors duration-300">
-               <div className="text-[var(--text-color-dim)] font-bold mb-2 text-[10px] flex justify-between items-center gap-1">
-                 <span className="truncate">{language === 'EN' ? '10 ARCHIVE LOCATION (JSON)' : '10 履歴保存先 (JSON)'}</span>
-                 <div className="flex items-center gap-1.5 shrink-0">
-                   <button
-                     onClick={handleSelectArchiveDir}
-                     className="px-1.5 py-0.5 text-[10px] font-bold border border-[var(--border-color)] bg-[var(--bg-color-base)] text-[var(--text-color-highlight)] hover:border-[var(--border-color-highlight)] rounded-sm flex items-center gap-1 cursor-pointer"
-                     title={language === 'EN' ? 'Specify folder for history archive' : '履歴保存(JSON)の保存先フォルダを指定'}
-                   >
-                     <FolderOpen size={11} />
-                     <span>{language === 'EN' ? 'SET' : '場所指定'}</span>
-                   </button>
-                   {archiveDirName !== '未設定' && archiveDirName !== 'Not Set' && (
-                     <button
-                       onClick={handleResetArchiveDir}
-                       className="text-[10px] text-[var(--accent-color)] hover:text-[#ff4444] hover:underline cursor-pointer"
-                     >
-                       {language === 'EN' ? 'CLEAR' : '解除'}
-                     </button>
-                   )}
-                 </div>
-               </div>
-               <div
-                 className="text-[11px] text-[var(--text-color-highlight)] truncate bg-[var(--bg-color-base)] border border-[var(--border-color)] p-2 rounded-sm text-center font-mono normal-case"
-                 title={archiveDirName}
-               >
-                 {archiveDirName}
-               </div>
-               {archiveDirNotice && (
-                 <div className="mt-2 text-[10px] text-amber-400 leading-snug normal-case tracking-normal border border-amber-700/40 bg-[var(--bg-color-base)] p-1.5 rounded-sm">
-                   {archiveDirNotice}
-                 </div>
-               )}
-             </div>
-          </div>
+          {renderSidebarColumn('right', rightSidebarWidth)}
         </aside>
 
       </div>
@@ -2694,6 +3363,17 @@ ${outputFormat === 'RAW_JSON' ? `# Output Rule (RAW_JSON Mode)
           setComparisonPayload(null);
         }}
         onConfirmImport={handleConfirmArchiveImport}
+      />
+
+      <HistoryManagerModal
+        isOpen={isHistoryManagerOpen}
+        history={history}
+        language={language}
+        onClose={() => setIsHistoryManagerOpen(false)}
+        onUpdateHistory={setHistory}
+        onMoveSelected={handleMoveHistoryItems}
+        onDeleteSelected={handleDeleteHistoryItems}
+        onLoadToBuffer={loadHistory}
       />
     </div>
   );
